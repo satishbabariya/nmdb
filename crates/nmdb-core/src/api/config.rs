@@ -134,7 +134,7 @@ impl Property {
 }
 
 /// What a property is called in the text of a query. That is another name if the language of queries has a word like this, such as `any`.
-pub(super) fn name_in_queries(name: &str) -> Cow<'_, str> {
+pub fn name_in_queries(name: &str) -> Cow<'_, str> {
     if is_plain_name(name) {
         return name.into();
     }

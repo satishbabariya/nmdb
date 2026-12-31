@@ -1,0 +1,4 @@
+module CNmdb {
+    header "nmdb.h"
+    export *
+}

@@ -4,9 +4,15 @@ A database for apps in Rust. `crates/nmdb` is the public API, `crates/nmdb-core`
 `#[derive(Model)]`, and `examples/notes` a program that uses it. The API is in `crates/nmdb-core/src/api`: `typed` is for structs, and the
 rest, with names as texts, is `nmdb::dynamic`.
 
+`swift/` (with `Package.swift`) and `kotlin/` are the versions for those languages. Both use `crates/nmdb-bridge`, which sends whole objects and results
+as bytes (the format is in its `wire.rs`), through `crates/nmdb-c` for Swift and `crates/nmdb-jni` for Kotlin. A change of the format needs one in
+`Wire.swift` and `Wire.kt`. Their guides have examples, which `GuideTests.swift` and `GuideTest.kt` run.
+
 ## What decides if a change is right
 
 - `cargo test --release --workspace` runs the tests of this repository.
+- `cargo build --release -p nmdb-c && swift test` runs those for Swift on Linux. On a Mac, run `swift/build.sh macos` first.
+- `cd kotlin && ./gradlew test` runs those for Kotlin.
 - The engine must write the same files as Realm Core 14.14 in C++, byte for byte, except for bytes that nothing uses. That comparison needs the
   C++ source, so it is in [realm-rust](https://github.com/satishbabariya/realm-rust), which has this repository as the submodule `nmdb/`. The
   job `compare` runs `make verify` there with your commit. To run it yourself, check out realm-rust with its submodules, put your commit in
@@ -23,7 +29,7 @@ module needs a line in `modules.rs`, and an item that only the C API uses is not
 - "Realm" is a trademark of MongoDB, Inc. Do not use it in names or messages. A comment can name the C++ file that code comes from, and NOTICE
   and THIRD-PARTY-NOTICES must stay.
 - libstdc++ is under the GPL: copy its behaviour where a file depends on it, never its source.
-- Do not publish to crates.io until Satish says so.
+- Do not publish to crates.io or another registry of packages until Satish says so.
 
 ## Words in the comments
 

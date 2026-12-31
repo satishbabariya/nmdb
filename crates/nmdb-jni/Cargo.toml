@@ -1,0 +1,18 @@
+[package]
+name = "nmdb-jni"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "The library of nmdb for Kotlin and Java"
+
+[lib]
+name = "nmdb_jni"
+crate-type = ["cdylib"]
+# The tests are in `kotlin/`.
+test = false
+doctest = false
+
+[dependencies]
+jni = "0.22"
+nmdb-bridge = { path = "../nmdb-bridge" }

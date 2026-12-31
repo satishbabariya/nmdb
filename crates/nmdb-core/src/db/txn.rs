@@ -193,10 +193,23 @@ pub unsafe fn db_finish_begin_write(this: &Db) {
 /// This thread must have the write lock.
 fn finish_dead_commit(this: &Db) {
     let info = this.info();
-    let _lock = info.control_mutex().lock(); // Throws
-    let (version, _) = this.version_manager().latest_snapshot(); // Throws
-    info.latest_version_number.set(version);
-    info.commit_in_critical_phase.store(0, Ordering::SeqCst);
+    let is_newer;
+    {
+        let _lock = info.control_mutex().lock(); // Throws
+        let (version, _) = this.version_manager().latest_snapshot(); // Throws
+        is_newer = version != info.latest_version_number.get();
+        if is_newer {
+            // The next commit counts the versions again.
+            info.number_of_versions.fetch_add(1, Ordering::SeqCst);
+            info.latest_version_number.set(version);
+        }
+        info.commit_in_critical_phase.store(0, Ordering::SeqCst);
+        // As at the end of a commit
+        info.shared_locks.notify_of_commit();
+    }
+    if is_newer {
+        this.notify_listeners(); // Throws
+    }
 }
 
 /// `void DB::do_end_write() noexcept`
