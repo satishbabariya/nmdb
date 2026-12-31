@@ -77,7 +77,7 @@ enum Request {
     }
 }
 
-/// What can be read from a ``Database``, and in a ``Transaction``. Objects are copies: they stay as they are when the database changes.
+/// What can be read from a ``Database``, and in a ``WriteTransaction``. Objects are copies: they stay as they are when the database changes.
 public protocol Reads {
     /// It is for the functions of this protocol.
     func _read(_ request: [UInt8]) throws -> Input
@@ -109,7 +109,7 @@ extension Reads {
     }
 
     /// The object that a link is to.
-    public func find<T>(_ link: Link<T>?) throws -> T? {
+    public func find<T>(_ link: LinkTo<T>?) throws -> T? {
         try link.flatMap { try find(T.self, $0.id) }
     }
 

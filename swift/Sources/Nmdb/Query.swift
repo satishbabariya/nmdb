@@ -1,4 +1,4 @@
-/// Finds objects of a model. It is only a description: a ``Database`` or a ``Transaction`` runs it.
+/// Finds objects of a model. It is only a description: a ``Database`` or a ``WriteTransaction`` runs it.
 public struct Query<Model: DatabaseModel>: Hashable, Sendable {
     private var condition: Condition?
     private var order: Order?

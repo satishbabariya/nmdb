@@ -21,7 +21,7 @@ enum Guide {
         @Index var title: String
         var isPinned = false
         var created = Date()
-        var folder: Link<Folder>?
+        var folder: LinkTo<Folder>?
         var tags: Set<String> = []
     }
 

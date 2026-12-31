@@ -33,7 +33,7 @@ final class DatabaseTests: XCTestCase {
             created: Date(timeIntervalSince1970: -1.75),
             size: -5,
             folder: work.link,
-            folders: [Link(8), Link(7)],
+            folders: [LinkTo(8), LinkTo(7)],
             tags: ["b", "a"],
             counts: ["x": 1, "y": 2],
             place: Place(name: "Home", height: 1.5, corners: [Corner(x: 1), Corner(x: 2)]),
@@ -79,7 +79,7 @@ final class DatabaseTests: XCTestCase {
             flag: true,
             dates: [Date(), nil, .distantPast, .distantFuture],
             texts: ["a": nil, "b": "c"],
-            links: ["f": Link(1)],
+            links: ["f": LinkTo(1)],
             parts: ["c": Corner(x: 4)],
             ids: [UUID(), UUID()]
         )
@@ -101,10 +101,10 @@ final class DatabaseTests: XCTestCase {
         let database = try open()
         try database.write { tx in
             try tx.put(Folder(id: 1, name: "Work"))
-            try tx.put(Folder(id: 2, name: "Home", parent: Link(1)))
-            try tx.put(Note(id: 1, title: "Milk", body: "buy fresh milk", isPinned: true, size: 3, folder: Link(1), tags: ["a"]))
-            try tx.put(Note(id: 2, title: "Bread", body: "bake it", size: 5, folder: Link(2), counts: ["x": 9], any: "word"))
-            try tx.put(Note(id: 3, title: "milky way", body: "stars", folders: [Link(2)], places: [Place(name: "Sky", height: 9)]))
+            try tx.put(Folder(id: 2, name: "Home", parent: LinkTo(1)))
+            try tx.put(Note(id: 1, title: "Milk", body: "buy fresh milk", isPinned: true, size: 3, folder: LinkTo(1), tags: ["a"]))
+            try tx.put(Note(id: 2, title: "Bread", body: "bake it", size: 5, folder: LinkTo(2), counts: ["x": 9], any: "word"))
+            try tx.put(Note(id: 3, title: "milky way", body: "stars", folders: [LinkTo(2)], places: [Place(name: "Sky", height: 9)]))
             try tx.put(Note(id: 4, created: Date(timeIntervalSince1970: 5), place: Place(name: "Sea", height: -2), in: .blue))
         }
         func check<C: ConditionConvertible>(_ expected: [Int], line: UInt = #line, _ condition: (Note.Columns) -> C) throws {
@@ -123,10 +123,10 @@ final class DatabaseTests: XCTestCase {
         try check([]) { $0.id.isOne(of: []) }
         try check([1]) { $0.folder.linked.name == "Work" }
         try check([2]) { $0.folder.linked.parent.linked.name == "Work" }
-        try check([2]) { $0.folder == Link(2) }
+        try check([2]) { $0.folder == LinkTo(2) }
         try check([3, 4]) { $0.folder == nil }
         try check([3]) { $0.folders.any { $0.name == "Home" && $0.parent.linked.name == "Work" } }
-        try check([3]) { $0.folders.contains(Link(2)) }
+        try check([3]) { $0.folders.contains(LinkTo(2)) }
         try check([1]) { $0.tags.contains("a") }
         try check([2, 3, 4]) { $0.tags.count() == 0 }
         try check([2]) { $0.counts["x"] > 8 }
@@ -169,14 +169,14 @@ final class DatabaseTests: XCTestCase {
         }) { XCTAssertTrue($0 is No) }
         assertFails(.duplicateKey) { try database.write { try $0.insert(Note(id: 1)) } }
         assertFails(.notFound) { try database.write { try $0.update(Note(id: 2)) } }
-        assertFails(.notFound) { try database.write { _ = try $0.put(Note(id: 1, folder: Link(9))) } }
+        assertFails(.notFound) { try database.write { _ = try $0.put(Note(id: 1, folder: LinkTo(9))) } }
         assertFails(.notAllowed) { try database.write { _ in try database.write { _ in } } }
         XCTAssertEqual(try database.fetch(Note.all), [Note(id: 1)])
         XCTAssertNil(try database.write { try $0.update(Note.self, 5) { $0.title = "x" } })
         XCTAssertTrue(try database.write { try $0.delete(Note(id: 1)) })
         XCTAssertFalse(try database.write { try $0.delete(Note.self, 1) })
 
-        var kept: Transaction?
+        var kept: WriteTransaction?
         try database.write { kept = $0 }
         assertFails(.notAllowed) { _ = try kept!.count(Note.all) }
     }

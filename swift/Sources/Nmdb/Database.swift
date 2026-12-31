@@ -60,12 +60,12 @@ public final class Database: Reads, Sendable {
     /// Runs `body` in a transaction. All changes are saved together, or none if `body` throws. Reads after this have the changes.
     ///
     /// This waits for other writes and for the disk. In an `async` function, the write is in another thread.
-    public func write<Value>(_ body: (Transaction) throws -> Value) throws -> Value {
+    public func write<Value>(_ body: (WriteTransaction) throws -> Value) throws -> Value {
         var result: Result<Value, any Error>?
         var bytes = nmdb_bytes()
         let isOk = withoutActuallyEscaping(body) { body in
             let call = WriteCall { [_classes] writer in
-                let transaction = Transaction(writer, _classes)
+                let transaction = WriteTransaction(writer, _classes)
                 defer { transaction.end() }
                 do {
                     result = .success(try body(transaction))
@@ -94,10 +94,10 @@ public final class Database: Reads, Sendable {
 
     /// Runs `body` in a transaction, in another thread. All changes are saved together, or none if `body` throws. Reads after this have the
     /// changes.
-    public func write<Value: Sendable>(_ body: @escaping @Sendable (Transaction) throws -> Value) async throws -> Value {
+    public func write<Value: Sendable>(_ body: @escaping @Sendable (WriteTransaction) throws -> Value) async throws -> Value {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let write: ((Transaction) throws -> Value) throws -> Value = self.write
+                let write: ((WriteTransaction) throws -> Value) throws -> Value = self.write
                 continuation.resume(with: Result { try write(body) })
             }
         }
@@ -156,7 +156,7 @@ final class Watch: Sendable {
 }
 
 /// A transaction of ``Database/write(_:)-(_)``. It is for the time and the thread of the function that gets it.
-public final class Transaction: Reads {
+public final class WriteTransaction: Reads {
     public let _classes: Classes
     /// `nil` after the transaction
     private var writer: OpaquePointer?

@@ -18,7 +18,7 @@ struct Note {
     @Index var title: String
     var isPinned = false
     var created = Date()
-    var folder: Link<Folder>?
+    var folder: LinkTo<Folder>?
     var tags: Set<String> = []
 }
 
@@ -74,7 +74,7 @@ for try await pinned in database.live(Note.filter { $0.isPinned }) { … }    //
 
 - `Int`, `Int64`, `Int32`, `Int16`, `Bool`, `Float`, `Double`, `String`, `Data`, `Date`, `UUID` and `Decimal`, or an optional one
 - An enum with a raw value: `enum Color: String, DatabaseValue { case red, blue }`
-- `Link<Folder>?`, a link to another object. It has the `id` of the object, and is `nil` if the object is deleted.
+- `LinkTo<Folder>?`, a link to another object. It has the `id` of the object, and is `nil` if the object is deleted.
 - A struct with `@Part`, which is optional. It is deleted with the object that has it.
 - An `Array`, a `Set`, or a `Dictionary` with texts as keys, of these
 

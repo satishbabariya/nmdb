@@ -37,7 +37,7 @@ public protocol DatabaseModel: DatabaseStructure, Identifiable, Sendable where I
 
 extension DatabaseModel {
     /// A link to this object, for a property of another one.
-    public var link: Link<Self> { Link(id) }
+    public var link: LinkTo<Self> { LinkTo(id) }
 
     /// A query for all objects.
     public static var all: Query<Self> { Query() }
@@ -74,7 +74,9 @@ extension DatabasePart {
 }
 
 /// A link to an object of a model. It has the primary key of the object, so a program can keep it, compare it, and send it elsewhere.
-public struct Link<Target: DatabaseModel>: Hashable, Sendable, Codable, DatabaseElement {
+///
+/// SwiftUI has a view with the name `Link`.
+public struct LinkTo<Target: DatabaseModel>: Hashable, Sendable, Codable, DatabaseElement {
     let key: AnyKey
 
     /// A link to the object with this primary key.

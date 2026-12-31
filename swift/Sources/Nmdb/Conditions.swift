@@ -173,7 +173,7 @@ public struct Column<Value> {
         Condition(fragment: "ANY " + path + " == " + Fragment { value.write(to: &$0) }, roots: [root])
     }
 
-    func anyLink<T>(_ link: Link<T>) -> Condition {
+    func anyLink<T>(_ link: LinkTo<T>) -> Condition {
         Condition(fragment: "ANY " + path + ".`id` == " + Fragment { link.write(to: &$0) }, roots: [root])
     }
 }
@@ -257,17 +257,17 @@ public struct IgnoringCase {
 
 // MARK: Links
 
-/// `Link<T>?`
+/// `LinkTo<T>?`
 public protocol OptionalLink {
     associatedtype Target: DatabaseModel
 }
 
-/// `Link<T>`
+/// `LinkTo<T>`
 public protocol AnyLink {
     associatedtype Target: DatabaseModel
 }
 
-extension Link: AnyLink {}
+extension LinkTo: AnyLink {}
 
 extension Optional: OptionalLink where Wrapped: AnyLink {
     public typealias Target = Wrapped.Target
@@ -278,12 +278,12 @@ extension Column where Value: OptionalLink {
     public var linked: Value.Target.Columns { Value.Target.columns(at: inside) }
 }
 
-public func == <T>(column: Column<Link<T>?>, link: Link<T>?) -> Condition {
+public func == <T>(column: Column<LinkTo<T>?>, link: LinkTo<T>?) -> Condition {
     guard let link else { return column.isNull(true) }
     return Condition(fragment: column.path + ".`id` == " + Fragment { link.write(to: &$0) }, roots: [column.root])
 }
 
-public func != <T>(column: Column<Link<T>?>, link: Link<T>?) -> Condition {
+public func != <T>(column: Column<LinkTo<T>?>, link: LinkTo<T>?) -> Condition {
     (column == link).opposite
 }
 
@@ -322,17 +322,17 @@ extension Column {
 
     public func contains<Element: DatabaseValue>(_ value: Element) -> Condition where Value == Set<Element> { anyValue(value) }
 
-    public func contains<T>(_ link: Link<T>) -> Condition where Value == [Link<T>] { anyLink(link) }
+    public func contains<T>(_ link: LinkTo<T>) -> Condition where Value == [LinkTo<T>] { anyLink(link) }
 
-    public func contains<T>(_ link: Link<T>) -> Condition where Value == Set<Link<T>> { anyLink(link) }
+    public func contains<T>(_ link: LinkTo<T>) -> Condition where Value == Set<LinkTo<T>> { anyLink(link) }
 
     /// One of the objects has the condition, which can only have properties of that object. The query fails otherwise.
-    public func any<T, C: ConditionConvertible>(_ condition: (T.Columns) -> C) -> Condition where Value == [Link<T>] {
+    public func any<T, C: ConditionConvertible>(_ condition: (T.Columns) -> C) -> Condition where Value == [LinkTo<T>] {
         anyObject(T.self, condition)
     }
 
     /// One of the objects has the condition, which can only have properties of that object. The query fails otherwise.
-    public func any<T, C: ConditionConvertible>(_ condition: (T.Columns) -> C) -> Condition where Value == Set<Link<T>> {
+    public func any<T, C: ConditionConvertible>(_ condition: (T.Columns) -> C) -> Condition where Value == Set<LinkTo<T>> {
         anyObject(T.self, condition)
     }
 

@@ -6,7 +6,7 @@
 ///     var id = UUID()
 ///     @Index var title: String
 ///     var isPinned = false
-///     var folder: Link<Folder>?
+///     var folder: LinkTo<Folder>?
 /// }
 /// ```
 ///
@@ -15,7 +15,7 @@
 ///
 /// - `Int`, `Int64`, `Int32`, `Int16`, `Bool`, `Float`, `Double`, `String`, `Data`, `Date`, `UUID`, `Decimal`, or an optional one
 /// - an enum with a raw value that conforms to ``DatabaseValue``
-/// - `Link<T>?`, a link to an object of another model
+/// - `LinkTo<T>?`, a link to an object of another model
 /// - an optional struct with ``Part(_:)``
 /// - an `Array`, a `Set` or a `Dictionary` with texts as keys, of these
 ///

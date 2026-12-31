@@ -5,7 +5,7 @@ import Nmdb
 struct Folder: Equatable {
     var id: Int
     var name: String
-    var parent: Link<Folder>?
+    var parent: LinkTo<Folder>?
 }
 
 enum Color: String, DatabaseValue {
@@ -32,8 +32,8 @@ struct Note: Equatable {
     var isPinned = false
     var created = Date(timeIntervalSince1970: 0)
     var size: Int?
-    var folder: Link<Folder>?
-    var folders: [Link<Folder>] = []
+    var folder: LinkTo<Folder>?
+    var folders: [LinkTo<Folder>] = []
     var tags: Set<String> = []
     var counts: [String: Int] = [:]
     var place: Place?
@@ -61,7 +61,7 @@ struct Everything: Equatable {
     var flag: Bool?
     var dates: [Date?]
     var texts: [String: String?]
-    var links: [String: Link<Folder>]
+    var links: [String: LinkTo<Folder>]
     var parts: [String: Corner]
     var ids: Set<UUID>
 }
