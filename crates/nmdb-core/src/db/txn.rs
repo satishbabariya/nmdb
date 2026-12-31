@@ -163,9 +163,11 @@ pub fn db_do_begin_write(this: &Db) {
 /// # Safety
 /// This thread must have the write lock.
 pub unsafe fn db_finish_begin_write(this: &Db) {
-    if this.info().commit_in_critical_phase.load(Ordering::SeqCst) != 0 {
-        this.info().write_mutex().unlock();
-        throw_runtime_error(code::BrokenInvariant, b"Crash of other process detected, session restart required");
+    let info = this.info();
+    if info.commit_in_critical_phase.load(Ordering::SeqCst) != 0 {
+        let unlock = OnDrop::new(|| info.write_mutex().unlock());
+        finish_dead_commit(this); // Throws
+        unlock.cancel();
     }
     {
         let _lock = this.mutex.lock(); // Throws
@@ -177,6 +179,24 @@ pub unsafe fn db_finish_begin_write(this: &Db) {
     if this.write_monitor().is_some_and(|monitor| monitor.others_have_written()) {
         this.alloc.refresh_encrypted_pages(); // Throws
     }
+}
+
+/// Takes over after a commit that ended in its last part, because its process was killed or a call to the system failed. The version
+/// list has the new version or it does not:
+/// - If it does, only the number of the latest version is missing.
+/// - If not, there can be an entry that is not complete. The list does not name it as the newest one, so the next commit frees it. And
+///   if the header of the file has the version already, `top_ref_before_unfinished_commit` finds that.
+///
+/// C++ fails here, until all processes have closed the file at the same time. With several that open it again at once, that can take
+/// forever.
+///
+/// This thread must have the write lock.
+fn finish_dead_commit(this: &Db) {
+    let info = this.info();
+    let _lock = info.control_mutex().lock(); // Throws
+    let (version, _) = this.version_manager().latest_snapshot(); // Throws
+    info.latest_version_number.set(version);
+    info.commit_in_critical_phase.store(0, Ordering::SeqCst);
 }
 
 /// `void DB::do_end_write() noexcept`
@@ -332,16 +352,16 @@ pub unsafe fn db_low_level_commit(
         let new_file_size = out.logical_size();
         // SAFETY: all changes are in the file now.
         unsafe { this.alloc.reset_free_space_tracking() }; // Throws
-        // If this process ends now, the others must not write.
+        // If this process ends now, the next writer calls `finish_dead_commit`.
         info.commit_in_critical_phase.store(1, Ordering::SeqCst);
         this.version_manager().add_version(new_top_ref as u64, new_file_size as u64, new_version); // Throws
-        info.commit_in_critical_phase.store(0, Ordering::SeqCst);
         this.own_version.store(new_version, Ordering::SeqCst);
     }
     {
         let _lock = info.control_mutex().lock(); // Throws
         info.number_of_versions.store(live_versions as u64 + 1, Ordering::SeqCst);
         info.latest_version_number.set(new_version);
+        info.commit_in_critical_phase.store(0, Ordering::SeqCst);
         info.shared_locks.notify_of_commit();
     }
 
