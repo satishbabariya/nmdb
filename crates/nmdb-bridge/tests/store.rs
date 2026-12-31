@@ -514,3 +514,15 @@ fn a_file_that_does_not_open_is_an_error() {
     let error = Store::open(&settings(&directory.file(), 0, &[("Folder", false, &[no_key])])).err().unwrap();
     assert_eq!(error.kind, ErrorKind::InvalidArgument);
 }
+
+#[test]
+fn an_answer_can_have_a_limit() {
+    let directory = Directory::new("limit");
+    let id: Field = ("id", "", tag::INT, flag::KEY, 0, "");
+    let fields: &[Field] = &[id, ("name", "", tag::STRING, 0, 0, "")];
+    let store = Store::open_with_limit(&settings(&directory.file(), 0, &[("Folder", false, fields)]), 100).unwrap();
+    write(&store, &[put_folder(1, &"a".repeat(50)), put_folder(2, &"b".repeat(50))]).unwrap();
+    assert!(store.read(&query(request::ROWS, FOLDER, "", &[], 0, 1)).is_ok());
+    assert_eq!(store.read(&query(request::ROWS, FOLDER, "", &[], 0, 2)).unwrap_err().kind, ErrorKind::TooLarge);
+    assert!(store.read(&query(request::COUNT, FOLDER, "", &[], 0, 2)).is_ok());
+}

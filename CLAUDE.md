@@ -8,6 +8,9 @@ rest, with names as texts, is `nmdb::dynamic`.
 as bytes (the format is in its `wire.rs`), through `crates/nmdb-c` for Swift and `crates/nmdb-jni` for Kotlin. A change of the format needs one in
 `Wire.swift` and `Wire.kt`. Their guides have examples, which `GuideTests.swift` and `GuideTest.kt` run.
 
+`crates/nmdb-server` is a prototype of a server: a database for each user, over HTTP. It makes JSON of the bytes of `nmdb-bridge`. Its client for
+JavaScript is `src/nmdb.js`, which `tests/server.rs` runs in Node.js.
+
 ## What decides if a change is right
 
 - `cargo test --release --workspace` runs the tests of this repository.

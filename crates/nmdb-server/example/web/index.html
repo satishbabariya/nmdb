@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shopping list</title>
+<style>
+  :root { color-scheme: light dark; font: 18px/1.5 system-ui, sans-serif; }
+  body { max-width: 30rem; margin: 2rem auto; padding: 0 1rem; }
+  form { display: flex; gap: .5rem; }
+  input:not([type=checkbox]) { flex: 1; min-width: 0; }
+  input, button { font: inherit; padding: .4rem .7rem; }
+  ul { list-style: none; padding: 0; }
+  li label { display: flex; gap: .7rem; padding: .5rem 0; align-items: center; overflow-wrap: anywhere; }
+  .done { text-decoration: line-through; opacity: .6; }
+</style>
+<h1>Shopping list</h1>
+<form id="add">
+  <input name="name" aria-label="What to buy" placeholder="What to buy" required autocomplete="off">
+  <button>Add</button>
+</form>
+<ul id="items"></ul>
+<p id="left" role="status"></p>
+<button id="clear">Remove what is done</button>
+<p id="problem" role="alert"></p>
+<script type="module">
+  import { Nmdb } from "/nmdb.js";
+
+  // The address of the page is like http://127.0.0.1:7700/#home:nmdb_… The browser does not send the part after the # to the server.
+  const [database, token] = location.hash.slice(1).split(":");
+  addEventListener("hashchange", () => location.reload());
+  const db = new Nmdb({ database, token });
+  const get = (id) => document.getElementById(id);
+  const show = (error) => (get("problem").textContent = error.message);
+  const write = (...changes) => db.write(...changes).then(() => show({ message: "" }), show);
+
+  function row(item) {
+    const box = Object.assign(document.createElement("input"), { type: "checkbox", checked: item.isDone });
+    box.onchange = () => write({ update: "Item", value: { id: item.id, isDone: box.checked } });
+    const name = Object.assign(document.createElement("span"), { textContent: item.name, className: item.isDone ? "done" : "" });
+    const label = document.createElement("label");
+    label.append(box, name);
+    const li = document.createElement("li");
+    li.append(label);
+    return li;
+  }
+
+  get("add").onsubmit = (event) => {
+    event.preventDefault();
+    const { name } = event.target.elements;
+    write({ insert: "Item", value: { id: crypto.randomUUID(), name: name.value, isDone: false, added: new Date() } });
+    name.value = "";
+  };
+  get("clear").onclick = () => write({ deleteWhere: "Item", where: "isDone == true" });
+
+  if (token) {
+    // Each change of anyone who has this list comes here.
+    db.live(
+      [{ from: "Item", sort: ["isDone", "added"] }, { from: "Item", where: "isDone == false", count: true }],
+      ([items, left]) => {
+        get("items").replaceChildren(...items.rows.map(row));
+        get("left").textContent = `${left.count} left`;
+      },
+      show,
+    );
+  } else {
+    show({ message: "The address needs the name of a database and its token: #home:nmdb_…" });
+  }
+</script>
+</html>

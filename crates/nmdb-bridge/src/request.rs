@@ -1,12 +1,12 @@
 //! What a program asks for. See [`wire`](crate::wire).
 
 use nmdb::dynamic::{name_in_queries, Results, Value};
-use nmdb::{Changes, View, Watch};
+use nmdb::{Changes, ErrorKind, View, Watch};
 
 use crate::data::send_object;
 use crate::schema::{Classes, Declared};
 use crate::wire::{invalid, request, Message, Reader};
-use crate::Result;
+use crate::{Error, Result};
 
 /// How many parts can be inside each other for a watch to see a change of the innermost. It is in the `DeepChangeChecker` of the engine.
 const WATCHED_DEPTH: usize = 3;
@@ -74,7 +74,7 @@ fn with_names(text: &str) -> Result<String> {
     Ok(out)
 }
 
-/// Answers a request.
+/// Answers a request. It is an error if the answer has more objects than fit in the size for it.
 pub(crate) fn read(view: &View, classes: &Classes, message: &[u8]) -> Result<Vec<u8>> {
     let mut reader = Reader::new(message);
     let mut answer = Message::default();
@@ -86,6 +86,9 @@ pub(crate) fn read(view: &View, classes: &Classes, message: &[u8]) -> Result<Vec
             answer.len(count)?;
             for index in query.skip..query.skip + count {
                 send_object(&mut answer, view, classes, query.class.into(), &found.get(index)?)?;
+                if answer.0.len() > classes.max_answer {
+                    return Err(Error::new(ErrorKind::TooLarge, "The result is too large. A query can have a limit"));
+                }
             }
         }
         request::COUNT => {

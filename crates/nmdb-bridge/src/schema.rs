@@ -51,19 +51,23 @@ impl Declared {
     }
 }
 
-pub(crate) struct Classes(pub Vec<Declared>);
+pub(crate) struct Classes {
+    pub all: Vec<Declared>,
+    /// The bytes of an answer after which no other object is added.
+    pub max_answer: usize,
+}
 
 impl Classes {
     /// The class with this number, which must not be a part.
     pub fn get(&self, index: u16) -> Result<&Declared> {
-        let class = self.0.get(usize::from(index)).ok_or_else(|| invalid("The database was opened without this class"))?;
+        let class = self.all.get(usize::from(index)).ok_or_else(|| invalid("The database was opened without this class"))?;
         class.key_index()?;
         Ok(class)
     }
 
     /// Whether more than `depth` parts can be inside each other in an object.
     pub fn has_parts_below(&self, class: usize, depth: usize) -> bool {
-        self.0[class].fields.iter().any(|field| match field.kind {
+        self.all[class].fields.iter().any(|field| match field.kind {
             Kind::Part(part) => depth == 0 || self.has_parts_below(part, depth - 1),
             _ => false,
         })
@@ -167,7 +171,7 @@ pub(crate) fn parse(message: &[u8]) -> Result<(PathBuf, Config, Classes)> {
     if !renamed.is_empty() {
         config = with_renamed(config, renamed);
     }
-    Ok((path, config, Classes(classes)))
+    Ok((path, config, Classes { all: classes, max_answer: usize::MAX }))
 }
 
 fn type_of(number: u8, target: &str) -> Result<Type> {

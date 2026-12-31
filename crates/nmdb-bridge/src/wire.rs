@@ -163,6 +163,11 @@ impl<'a> Reader<'a> {
         core::str::from_utf8(self.bytes()?).map_err(|_| invalid("A text is not valid UTF-8"))
     }
 
+    /// What was not taken yet.
+    pub fn rest(&self) -> &'a [u8] {
+        self.0
+    }
+
     pub fn end(&self) -> Result<()> {
         if self.0.is_empty() { Ok(()) } else { Err(invalid("A message between the languages is too long")) }
     }
@@ -201,6 +206,10 @@ pub struct Message(pub Vec<u8>);
 impl Message {
     pub fn u8(&mut self, value: u8) {
         self.0.push(value);
+    }
+
+    pub fn u16(&mut self, value: u16) {
+        self.0.extend_from_slice(&value.to_le_bytes());
     }
 
     pub fn u32(&mut self, value: u32) {

@@ -20,6 +20,8 @@ cd nmdb
 cargo test --release --workspace
 ```
 
+[`crates/nmdb-server`](crates/nmdb-server) is a prototype of a server, for apps that keep the data of each user in a database of its own.
+
 ## Where it comes from
 
 The engine began as a translation of [Realm Core](https://github.com/realm/realm-core) from C++ to Rust, and it reads and writes the same files. nmdb is

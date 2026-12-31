@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "classes": {
+    "Item": {
+      "properties": {
+        "id": { "type": "uuid", "key": true },
+        "name": "string",
+        "isDone": { "type": "bool", "index": true },
+        "added": "date"
+      }
+    }
+  }
+}
