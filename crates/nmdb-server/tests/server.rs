@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -460,31 +460,35 @@ fn a_killed_server_loses_nothing() {
     let mut saved = Vec::new();
     for round in 0..6i64 {
         let server = folder.serve();
-        let stop = AtomicBool::new(false);
+        let (confirm, confirmed) = channel();
         let ada = server.client("ada", &token);
         let written: Vec<Vec<i64>> = std::thread::scope(|scope| {
             let writers: Vec<_> = (0..4i64)
                 .map(|writer| {
-                    let (ada, stop) = (ada.clone(), &stop);
+                    let (ada, confirm) = (ada.clone(), confirm.clone());
                     scope.spawn(move || {
                         let mut written = Vec::new();
                         for step in 0.. {
                             let id = round * 1_000_000 + writer * 100_000 + 2 * step;
                             let body = json!({ "changes": [{ "insert": "Note", "value": note(id, "a") }, { "insert": "Note", "value": note(id + 1, "b") }] });
                             match ada.try_send("write", &body.to_string()) {
-                                Ok((200, _)) => written.push(id),
+                                Ok((200, _)) => {
+                                    written.push(id);
+                                    let _ = confirm.send(());
+                                }
                                 Ok(answer) => panic!("{answer:?}"),
                                 Err(_) => break,
                             }
-                            assert!(!stop.load(Ordering::Relaxed) || step < 100_000);
                         }
                         written
                     })
                 })
                 .collect();
-            std::thread::sleep(Duration::from_millis(150 + 70 * round as u64));
+            // After a number of writes and not after a time, because some disks are slow.
+            for _ in 0..20 + 7 * round {
+                confirmed.recv_timeout(Duration::from_secs(60)).unwrap();
+            }
             drop(server);
-            stop.store(true, Ordering::Relaxed);
             writers.into_iter().map(|writer| writer.join().unwrap()).collect()
         });
         saved.extend(written.into_iter().flatten());
