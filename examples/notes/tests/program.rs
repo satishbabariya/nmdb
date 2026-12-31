@@ -7,7 +7,8 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, SystemTime};
 
-use nmdb::{Class, Config, Error, Property, Type};
+use nmdb::dynamic::{Class, Property, Type};
+use nmdb::{Config, Error};
 
 /// A directory with a file of notes. It is deleted at the end.
 struct Notes(PathBuf);
@@ -159,7 +160,7 @@ fn a_file_of_version_1() -> Result<(), Error> {
     let mut database = Config::new(notes.0.join("notes.nmdb")).class(class).schema_version(1).open()?;
     database.write(|tx| {
         for id in 1..=100 {
-            let mut note = tx.create_with_key("Note", id)?;
+            let mut note = tx.dynamic_mut().create_with_key("Note", id)?;
             note.set("title", &format!("Note {id}"))?.set("body", "an old text")?.set("changed", SystemTime::UNIX_EPOCH)?;
             note.set("tags", ["", "home", "home, garden"][id as usize % 3])?;
         }

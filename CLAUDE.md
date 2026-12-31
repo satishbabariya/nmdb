@@ -1,6 +1,8 @@
 # nmdb
 
-A database for apps in Rust. `crates/nmdb` is the public API, `crates/nmdb-core` the engine, and `examples/notes` a program that uses it.
+A database for apps in Rust. `crates/nmdb` is the public API, `crates/nmdb-core` the engine, `crates/nmdb-macros` the macro
+`#[derive(Model)]`, and `examples/notes` a program that uses it. The API is in `crates/nmdb-core/src/api`: `typed` is for structs, and the
+rest, with names as texts, is `nmdb::dynamic`.
 
 ## What decides if a change is right
 

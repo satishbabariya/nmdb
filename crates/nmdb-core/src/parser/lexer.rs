@@ -101,6 +101,15 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// Whether a query can have the name of a property as it is: it is no word of the language, and has no other characters.
+pub(crate) fn is_plain_name(name: &str) -> bool {
+    if name.is_empty() || name.contains('\\') {
+        return false;
+    }
+    let (rule, length) = longest_match(name.as_bytes());
+    length == name.len() && matches!(RULE_ACTS[rule - 1], Act::Id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +137,13 @@ mod tests {
     fn a_name_can_have_escapes() {
         assert_eq!(texts(r"first\ name"), ["first name"]);
         assert_eq!(check_escapes(br"a\tb\n"), b"a\tb\n");
+    }
+
+    #[test]
+    fn some_names_are_words_of_the_language() {
+        assert!(["name", "a1", "größe", "anything", "$x", "a-b"].into_iter().all(is_plain_name));
+        let words = ["", "any", "NOT", "nil", "a b", "1a", "'a'", "a.b", "a\\ b"];
+        assert_eq!(words.into_iter().filter(|name| is_plain_name(name)).collect::<Vec<_>>(), [""; 0]);
     }
 
     #[test]

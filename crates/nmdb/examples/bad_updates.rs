@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use nmdb::{Class, Config, Database, Property, Type};
+use nmdb::dynamic::{Class, Property, Type};
+use nmdb::{Config, Database};
 
 fn refuse<T>(what: &str, result: nmdb::Result<T>, expected: &str) {
     match result {
@@ -58,9 +59,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     for change in ["removed", "changed"] {
         let path = directory.join(change);
         let mut database = open(&path, None)?;
-        database.write(|transaction| transaction.create("Note")?.set("stars", 5).map(drop))?;
+        database.write(|transaction| transaction.dynamic_mut().create("Note")?.set("stars", 5).map(drop))?;
         // The other thread, which finds the changes for these, cannot go to the new version either.
-        let notes = database.all("Note")?;
+        let notes = database.dynamic().all("Note")?;
         let watch = notes.watch()?;
         change_in_another_process(&path, change);
         std::thread::sleep(Duration::from_millis(200));
@@ -71,20 +72,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         refuse("a transaction", database.begin().map(drop), "stars");
         refuse("a smaller file", database.compact(), "stars");
         // This version is still there.
-        assert_eq!(database.all("Note")?.first()?.unwrap().get::<i64>("stars")?, 5);
+        assert_eq!(database.dynamic().all("Note")?.first()?.unwrap().get::<i64>("stars")?, 5);
     }
 
     let mut database = open(&directory.join("watch"), None)?;
-    database.write(|transaction| transaction.create("Note").map(drop))?;
+    database.write(|transaction| transaction.dynamic_mut().create("Note").map(drop))?;
     let frozen = database.freeze()?;
-    refuse("changes of frozen objects", frozen.all("Note")?.watch(), "frozen");
-    refuse("changes of a frozen object", frozen.all("Note")?.first()?.unwrap().watch(), "frozen");
+    refuse("changes of frozen objects", frozen.dynamic().all("Note")?.watch(), "frozen");
+    refuse("changes of a frozen object", frozen.dynamic().all("Note")?.first()?.unwrap().watch(), "frozen");
     let mut transaction = database.begin()?;
-    transaction.create("Note")?;
-    refuse("changes in a transaction", transaction.all("Note")?.watch(), "write transaction");
+    transaction.dynamic_mut().create("Note")?;
+    refuse("changes in a transaction", transaction.dynamic().all("Note")?.watch(), "write transaction");
     refuse(
         "changes of an object in a transaction",
-        transaction.all("Note")?.first()?.unwrap().watch(),
+        transaction.dynamic().all("Note")?.first()?.unwrap().watch(),
         "write transaction",
     );
     Ok(())

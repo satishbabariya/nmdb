@@ -65,35 +65,47 @@ impl View {
         Object::new(&self.database, obj)
     }
 
+    /// The database by the names of classes and properties, for what has no struct in the program: a class of an old version in a
+    /// migration, or a database that another program made.
+    pub fn dynamic(&self) -> Dynamic<'_> {
+        Dynamic(self)
+    }
+}
+
+/// Reads a database by the names of its classes and properties. It is made by [`View::dynamic`].
+#[derive(Clone, Copy)]
+pub struct Dynamic<'a>(&'a View);
+
+impl<'a> Dynamic<'a> {
     /// The names of the classes.
     pub fn classes(&self) -> Vec<String> {
-        self.database.schema().iter().map(|class| String::from_utf8_lossy(&class.name).into_owned()).collect()
+        self.0.database.schema().iter().map(|class| String::from_utf8_lossy(&class.name).into_owned()).collect()
     }
 
     /// All objects of a class.
-    pub fn all(&self, class: &str) -> Result<Results<'_>> {
-        attempt(|| Ok(Results::new(&self.database, CoreResults::of_table(&self.database, self.table(class)?))))?
+    pub fn all(&self, class: &str) -> Result<Results<'a>> {
+        attempt(|| Ok(Results::new(&self.0.database, CoreResults::of_table(&self.0.database, self.0.table(class)?))))?
         // Throws
     }
 
     /// The objects that a query finds. `$0` in the text stands for the first of the arguments, and so on.
-    pub fn query(&self, class: &str, text: &str, arguments: &[Value]) -> Result<Results<'_>> {
+    pub fn query(&self, class: &str, text: &str, arguments: &[Value]) -> Result<Results<'a>> {
         let arguments: Vec<_> =
             arguments.iter().map(|value| value.to_mixed().map(QueryArg::of)).collect::<Result<_>>()?;
-        self.with_table(class, |table| {
-            let mapping = keypath_mapping(&self.database); // Throws
+        self.0.with_table(class, |table| {
+            let mapping = keypath_mapping(&self.0.database); // Throws
             let query =
                 table_query(table, text.as_bytes(), &Arguments::Given(&arguments), mapping).map_err(Error::of)?;
             let ordering = query.ordering.as_deref().map_or_else(DescriptorOrdering::default, Clone::clone);
-            Ok(Results::new(&self.database, CoreResults::of_query(&self.database, query, ordering)))
+            Ok(Results::new(&self.0.database, CoreResults::of_query(&self.0.database, query, ordering)))
             // Throws
         })
     }
 
     /// The object with this value of the primary key.
-    pub fn find<'v>(&self, class: &str, primary_key: impl Into<Value<'v>>) -> Result<Option<Object<'_>>> {
+    pub fn find<'v>(&self, class: &str, primary_key: impl Into<Value<'v>>) -> Result<Option<Object<'a>>> {
         let value = primary_key.into().to_mixed()?;
-        self.with_table(class, |table| {
+        self.0.with_table(class, |table| {
             let column = primary_key_of(table, class)?;
             // The key cannot be there if the property cannot have it.
             let is_possible = match crate::obj::col_type(column) as i32 {
@@ -102,16 +114,17 @@ impl View {
                 column_type => value.is_type(column_type),
             };
             let key = if is_possible { find_primary_key(table, value) } else { NULL_OBJ_KEY }; // Throws
-            Ok((key != NULL_OBJ_KEY).then(|| self.object(table.clusters.get(key)))) // Throws
+            Ok((key != NULL_OBJ_KEY).then(|| self.0.object(table.clusters.get(key))))
+            // Throws
         })
     }
 
     /// The object with this key, if it still exists.
-    pub fn get(&self, key: ObjectKey) -> Result<Option<Object<'_>>> {
+    pub fn get(&self, key: ObjectKey) -> Result<Option<Object<'a>>> {
         run(|| {
-            let transaction = self.database.transaction(); // Throws
+            let transaction = self.0.database.transaction(); // Throws
             let objects = &transaction.group().find_attached_table(key.class)?.clusters;
-            Ok(objects.contains(key.key).then(|| self.object(objects.get(key.key))))
+            Ok(objects.contains(key.key).then(|| self.0.object(objects.get(key.key))))
             // Throws
         })
     }
@@ -301,20 +314,34 @@ impl Transaction<'_> {
         run(|| self.database.view.database.commit_transaction())
     }
 
+    /// Changes the database by the names of classes and properties. See [`View::dynamic`].
+    pub fn dynamic_mut(&mut self) -> DynamicMut<'_> {
+        DynamicMut { view: self, transaction: PhantomData }
+    }
+}
+
+/// Changes a database by the names of its classes and properties. It is made by [`Transaction::dynamic_mut`].
+pub struct DynamicMut<'t> {
+    view: &'t View,
+    /// Nothing else uses the transaction.
+    transaction: PhantomData<&'t mut ()>,
+}
+
+impl<'t> DynamicMut<'t> {
     /// Creates an object of a class without a primary key.
-    pub fn create(&mut self, class: &str) -> Result<ObjectMut<'_>> {
-        let object = self.with_table(class, |table| {
+    pub fn create(self, class: &str) -> Result<ObjectMut<'t>> {
+        let object = self.view.with_table(class, |table| {
             if get_primary_key_column(table) != NULL_COL_KEY {
                 let message = format!("An object of the class {class:?} needs a primary key");
                 return Err(Error::new(code::MissingPrimaryKey, message));
             }
-            Ok(self.object(create_object(table, NULL_OBJ_KEY, &[]).map_err(Error::of)?))
+            Ok(self.view.object(create_object(table, NULL_OBJ_KEY, &[]).map_err(Error::of)?))
         })?;
         Ok(ObjectMut::new(object))
     }
 
     /// Creates an object with this primary key. Fails if there is one already.
-    pub fn create_with_key<'v>(&mut self, class: &str, primary_key: impl Into<Value<'v>>) -> Result<ObjectMut<'_>> {
+    pub fn create_with_key<'v>(self, class: &str, primary_key: impl Into<Value<'v>>) -> Result<ObjectMut<'t>> {
         let key = primary_key.into();
         match self.find_or_create(class, key)? {
             (object, true) => Ok(object),
@@ -323,41 +350,41 @@ impl Transaction<'_> {
     }
 
     /// The object with this primary key, which is a new one if there was none. The second value is true then.
-    pub fn find_or_create<'v>(&mut self, class: &str, primary_key: impl Into<Value<'v>>) -> Result<(ObjectMut<'_>, bool)> {
+    pub fn find_or_create<'v>(self, class: &str, primary_key: impl Into<Value<'v>>) -> Result<(ObjectMut<'t>, bool)> {
         let value: Mixed = primary_key.into().to_mixed()?;
-        let (object, is_new) = self.with_table(class, |table| {
+        let (object, is_new) = self.view.with_table(class, |table| {
             primary_key_of(table, class)?;
             let mut is_new = false;
             let obj = create_object_with_primary_key(table, &value, Some(&mut is_new)).map_err(Error::of)?;
-            Ok((self.object(obj), is_new))
+            Ok((self.view.object(obj), is_new))
         })?;
         Ok((ObjectMut::new(object), is_new))
     }
 
     /// The object with this key for changes, if it still exists.
-    pub fn get_mut(&mut self, key: ObjectKey) -> Result<Option<ObjectMut<'_>>> {
-        Ok(self.get(key)?.map(ObjectMut::new))
+    pub fn get_mut(self, key: ObjectKey) -> Result<Option<ObjectMut<'t>>> {
+        Ok(self.view.dynamic().get(key)?.map(ObjectMut::new))
     }
 
     /// The object with this value of the primary key, for changes.
-    pub fn find_mut<'v>(&mut self, class: &str, primary_key: impl Into<Value<'v>>) -> Result<Option<ObjectMut<'_>>> {
-        Ok(self.find(class, primary_key)?.map(ObjectMut::new))
+    pub fn find_mut<'v>(self, class: &str, primary_key: impl Into<Value<'v>>) -> Result<Option<ObjectMut<'t>>> {
+        Ok(self.view.dynamic().find(class, primary_key)?.map(ObjectMut::new))
     }
 
-    /// Deletes the objects that a query finds, as [`query`](View::query) does. Returns how many there were.
-    pub fn delete_where(&mut self, class: &str, text: &str, arguments: &[Value]) -> Result<usize> {
-        let found = self.query(class, text, arguments)?;
+    /// Deletes the objects that a query finds, as [`query`](Dynamic::query) does. Returns how many there were.
+    pub fn delete_where(self, class: &str, text: &str, arguments: &[Value]) -> Result<usize> {
+        let found = self.view.dynamic().query(class, text, arguments)?;
         let count = found.len()?;
         found.clear()?;
         Ok(count)
     }
 
     /// Deletes an object. False if it did not exist any more.
-    pub fn delete(&mut self, key: ObjectKey) -> Result<bool> {
-        let exists = self.get(key)?.is_some();
+    pub fn delete(self, key: ObjectKey) -> Result<bool> {
+        let exists = self.view.dynamic().get(key)?.is_some();
         if exists {
             attempt(|| {
-                let table = self.database.view.database.transaction().group().table_ref(key.class); // Throws
+                let table = self.view.database.transaction().group().table_ref(key.class); // Throws
                 remove_object(table.table(), key.key) // Throws
             })?;
         }
@@ -365,8 +392,8 @@ impl Transaction<'_> {
     }
 
     /// Deletes all objects of a class.
-    pub fn delete_all(&mut self, class: &str) -> Result<()> {
-        let all = self.all(class)?;
+    pub fn delete_all(self, class: &str) -> Result<()> {
+        let all = self.view.dynamic().all(class)?;
         all.clear()
     }
 }

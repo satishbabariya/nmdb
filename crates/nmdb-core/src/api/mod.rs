@@ -11,6 +11,7 @@ mod iter;
 mod object;
 mod database;
 mod results;
+pub mod typed;
 mod value;
 mod watch;
 
@@ -20,7 +21,7 @@ pub use config::{Class, Config, Property, Type};
 pub use error::{Error, ErrorKind, Result};
 pub use iter::Iter;
 pub use object::{Object, ObjectMut, ObjectKey};
-pub use database::{Frozen, Migration, Database, Transaction, View};
+pub use database::{Dynamic, DynamicMut, Frozen, Migration, Database, Transaction, View};
 pub use results::Results;
 pub use value::{Decimal, FromValue, Value};
 pub use watch::{Changes, KeyChanges, ObjectChanges, Watch};

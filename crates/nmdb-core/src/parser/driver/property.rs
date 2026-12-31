@@ -213,7 +213,11 @@ impl<'a> Driver<'a> {
             let fmt = c"A subquery can not operate on a list of primitive values (property '%1')";
             return Err(error_fmt(QueryError::Query, fmt, &[Printable::bytes(name)]));
         }
-        if !is_list(column) && col_type(column) != TYPE_BACKLINK {
+        // C++ does not take a set of links, though the rest works for it.
+        if !is_list(column)
+            && !(is_set(column) && col_type(column) == data_type::LINK)
+            && col_type(column) != TYPE_BACKLINK
+        {
             let fmt = c"A subquery must operate on a list property, but '%1' is type '%2'";
             return Err(error_fmt(QueryError::Query, fmt, &[Printable::bytes(name), type_name(col_type(column))]));
         }

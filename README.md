@@ -8,6 +8,7 @@ the browser.
 **It is not finished.** The API will change, and it is not on crates.io. It runs on Linux and macOS, and builds for iOS and
 Android.
 
+- **A Rust struct is a class of objects, and a closure is a condition of a query.** The compiler finds a wrong name or type in either.
 - **The API has no unsafe functions.** The compiler rejects a program that uses an object after a write that could have deleted it.
 - **Several programs can use one file at the same time,** and each can wait for the changes of the others.
 - **It can encrypt files,** search in texts, and change old files to new classes.

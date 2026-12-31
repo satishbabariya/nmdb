@@ -261,12 +261,6 @@ pub(crate) fn throw_wrong_transaction_state(msg: &[u8]) -> ! {
     wrong_transaction_state(msg).throw()
 }
 
-/// `throw RuntimeError(code, msg)`
-#[cold]
-fn throw_runtime_error(code: i32, msg: &[u8]) -> ! {
-    crate::throw::throw(Class::RuntimeError, code, msg)
-}
-
 // ---------------------------------------------------------------------------
 // Assertions
 // ---------------------------------------------------------------------------

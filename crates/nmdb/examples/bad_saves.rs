@@ -6,7 +6,8 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::process::Command;
 
-use nmdb::{Class, Config, Database, Property, Type};
+use nmdb::dynamic::{Class, Property, Type};
+use nmdb::{Config, Database};
 
 /// The largest file that the program can write here, in blocks of 512 bytes, or of 1024 for the shell of macOS. More is an error,
 /// as when the disk is full.
@@ -23,7 +24,7 @@ fn refuse<T>(what: &str, result: Result<T, nmdb::Error>) {
 fn add_notes(database: &mut Database, count: usize, len: usize) -> nmdb::Result<()> {
     database.write(|transaction| {
         for _ in 0..count {
-            transaction.create("Note")?.set("text", "x".repeat(len).as_str())?;
+            transaction.dynamic_mut().create("Note")?.set("text", "x".repeat(len).as_str())?;
         }
         Ok(())
     })
@@ -31,10 +32,10 @@ fn add_notes(database: &mut Database, count: usize, len: usize) -> nmdb::Result<
 
 /// How many notes there are, for this database and for one that opens the file anew.
 fn check(database: &mut Database, config: &Config, expected: usize) {
-    assert_eq!(database.all("Note").unwrap().len().unwrap(), expected);
+    assert_eq!(database.dynamic().all("Note").unwrap().len().unwrap(), expected);
     add_notes(database, 1, 1).unwrap();
     database.refresh().unwrap();
-    assert_eq!(config.open().unwrap().all("Note").unwrap().len().unwrap(), expected + 1);
+    assert_eq!(config.open().unwrap().dynamic().all("Note").unwrap().len().unwrap(), expected + 1);
 }
 
 fn save(directory: &std::path::Path, key: Option<[u8; 64]>) -> Result<(), Box<dyn Error>> {
@@ -53,7 +54,7 @@ fn save(directory: &std::path::Path, key: Option<[u8; 64]>) -> Result<(), Box<dy
     {
         let mut transaction = database.begin()?;
         for _ in 0..90 {
-            transaction.create("Note")?.set("text", "x".repeat(100_000).as_str())?;
+            transaction.dynamic_mut().create("Note")?.set("text", "x".repeat(100_000).as_str())?;
         }
         refuse("a commit", transaction.commit());
     }
@@ -70,9 +71,9 @@ fn copy(directory: &std::path::Path) -> Result<(), Box<dyn Error>> {
     assert!(!directory.join("copy").exists());
     refuse("an encrypted copy", database.write_copy(directory.join("copy"), Some([7; 64])));
     refuse("a smaller file", database.compact());
-    assert_eq!(database.all("Note")?.len()?, 120);
+    assert_eq!(database.dynamic().all("Note")?.len()?, 120);
     refuse("a transaction in a large file", add_notes(&mut database, 90, 100_000));
-    assert_eq!(database.all("Note")?.len()?, 120);
+    assert_eq!(database.dynamic().all("Note")?.len()?, 120);
     Ok(())
 }
 

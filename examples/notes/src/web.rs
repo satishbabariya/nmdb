@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use nmdb::{Database, Transaction};
 
 use crate::json;
-use crate::store::{self, Draft, Filter};
+use crate::store::{self, Draft, Filter, Note};
 
 const PAGE: &str = include_str!("page.html");
 const MAX_BODY: usize = 10 << 20;
@@ -188,14 +188,18 @@ fn respond(database: &mut Database, request: &Request) -> nmdb::Result<Response>
                 tag: Some(value("tag")).filter(|tag| !tag.is_empty()),
                 trash: value("trash") == "1",
             };
-            Response::json(json::array(store::list(database, &filter)?.iter().map(json::summary)))
+            let notes = store::list(database, &filter)?
+                .iter()
+                .map(|note| json::summary(&note?))
+                .collect::<nmdb::Result<Vec<_>>>()?;
+            Response::json(json::array(notes))
         }
         ("GET", ["api", "tags"], _) => {
             let tags = store::tags(database)?;
             Response::json(json::array(tags.iter().map(|(name, count)| format!("{{\"name\":{},\"count\":{count}}}", json::string(name)))))
         }
-        ("GET", ["api", "notes", _], Some(id)) => match store::note(database, id)? {
-            Some(note) => Response::json(json::note(&note)),
+        ("GET", ["api", "notes", _], Some(id)) => match database.find::<Note>(id)? {
+            Some(note) => Response::json(json::note(database, &note)?),
             None => Response::not_found(),
         },
         // Never as a page, because a file could have a script that uses this server.
@@ -209,15 +213,17 @@ fn respond(database: &mut Database, request: &Request) -> nmdb::Result<Response>
             Response::json(id.to_string())
         }
         ("POST", ["api", "notes", _], Some(id)) => done(database.write(|tx| {
-            store::edit(tx, id, |note| note.set("title", value("title"))?.set("body", value("body")).map(drop))?;
-            store::set_tags(tx, id, value("tags").split(','))
+            let tags = store::tag_keys(tx, value("tags").split(','))?;
+            store::edit(tx, id, |note| {
+                note.set_title(value("title"))?.set_body(value("body"))?.set_tags(&tags).map(drop)
+            })
         })?),
         ("POST", ["api", "notes", _, action], Some(id)) => {
             let set = |tx: &mut Transaction| match *action {
-                "pin" | "unpin" => store::edit(tx, id, |note| note.set("pinned", *action == "pin").map(drop)),
+                "pin" | "unpin" => store::edit(tx, id, |note| note.set_pinned(*action == "pin").map(drop)),
                 "delete" | "restore" => {
                     let deleted = (*action == "delete").then(SystemTime::now);
-                    store::edit(tx, id, |note| note.set("deleted", deleted).map(drop))
+                    store::edit(tx, id, |note| note.set_deleted(deleted).map(drop))
                 }
                 _ => Ok(false),
             };

@@ -4,9 +4,9 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use nmdb::View;
+use nmdb::{Result, View};
 
-use crate::store::{self, Filter, Note, Summary};
+use crate::store::{self, AttachmentRef, Filter, NoteRef};
 
 /// A JSON string.
 pub fn string(text: &str) -> String {
@@ -27,41 +27,51 @@ pub fn array(elements: impl IntoIterator<Item = String>) -> String {
     format!("[{}]", elements.into_iter().collect::<Vec<_>>().join(","))
 }
 
-fn summary_fields(note: &Summary) -> String {
-    let (title, changed) = (string(&note.title), string(&date(note.changed)));
-    let tags = array(note.tags.iter().map(|tag| string(tag)));
-    format!("\"id\":{},\"title\":{title},\"changed\":{changed},\"pinned\":{},\"tags\":{tags}", note.id, note.is_pinned)
+fn summary_fields(note: &NoteRef) -> Result<String> {
+    let (id, title, changed) = (note.id()?, string(note.title()?), string(&date(note.changed()?)));
+    let tags = array(store::tag_names(note)?.into_iter().map(string));
+    Ok(format!("\"id\":{id},\"title\":{title},\"changed\":{changed},\"pinned\":{},\"tags\":{tags}", note.pinned()?))
 }
 
-pub fn summary(note: &Summary) -> String {
-    format!("{{{}}}", summary_fields(note))
+pub fn summary(note: &NoteRef) -> Result<String> {
+    Ok(format!("{{{}}}", summary_fields(note)?))
 }
 
-pub fn note(note: &Note) -> String {
-    let links = |notes: &[(i64, String)]| array(notes.iter().map(|(id, title)| format!("{{\"id\":{id},\"title\":{}}}", string(title))));
-    let files = array(note.attachments.iter().map(|(name, size)| format!("{{\"name\":{},\"size\":{size}}}", string(name))));
-    let details: Vec<_> = note.details.iter().map(|(key, value)| format!("{}:{}", string(key), string(value))).collect();
-    format!(
-        "{{{},\"body\":{},\"created\":{},\"trash\":{},\"links\":{},\"linkedFrom\":{},\"files\":{files},\"details\":{{{}}}}}",
-        summary_fields(&note.summary),
-        string(&note.body),
-        string(&date(note.created)),
-        note.is_in_trash,
-        links(&note.links),
-        links(&note.linked_from),
+pub fn note(database: &View, note: &NoteRef) -> Result<String> {
+    let link = |note: Result<NoteRef>| {
+        let note = note?;
+        Ok(format!("{{\"id\":{},\"title\":{}}}", note.id()?, string(note.title()?)))
+    };
+    let file = |file: Result<AttachmentRef>| {
+        let file = file?;
+        Ok(format!("{{\"name\":{},\"size\":{}}}", string(file.name()?), file.data()?.len()))
+    };
+    let links = note.links()?.objects().map(link).collect::<Result<Vec<_>>>()?;
+    let linked_from = store::linked_from(database, note)?.iter().map(link).collect::<Result<Vec<_>>>()?;
+    let files = note.attachments()?.iter().map(file).collect::<Result<Vec<_>>>()?;
+    let mut details = note.details()?.iter().collect::<Result<Vec<_>>>()?;
+    details.sort();
+    let details: Vec<_> = details.iter().map(|(key, value)| format!("{}:{}", string(key), string(value))).collect();
+    Ok(format!(
+        "{{{},\"body\":{},\"created\":{},\"trash\":{},\"links\":{},\"linkedFrom\":{},\"files\":{},\"details\":{{{}}}}}",
+        summary_fields(note)?,
+        string(note.body()?),
+        string(&date(note.created()?)),
+        note.deleted()?.is_some(),
+        array(links),
+        array(linked_from),
+        array(files),
         details.join(",")
-    )
+    ))
 }
 
 /// Writes all notes, with those in the trash.
-pub fn export(database: &View, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+pub fn export(database: &View, out: &mut impl Write) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut separator = "[\n";
     for trash in [false, true] {
-        for summary in store::list(database, &Filter { trash, ..Filter::default() })? {
-            if let Some(found) = store::note(database, summary.id)? {
-                write!(out, "{separator}{}", note(&found))?;
-                separator = ",\n";
-            }
+        for found in &store::list(database, &Filter { trash, ..Filter::default() })? {
+            write!(out, "{separator}{}", note(database, &found?)?)?;
+            separator = ",\n";
         }
     }
     writeln!(out, "{}]", if separator == "[\n" { "[" } else { "\n" })?;

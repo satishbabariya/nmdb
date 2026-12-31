@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::task::{Context, Wake, Waker};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use nmdb::{Class, Config, Database, Error, ErrorKind, FromValue, Property, Result, Type, Value};
+use nmdb::dynamic::{Class, FromValue, Property, Type, Value};
+use nmdb::{Config, Database, Error, ErrorKind, Result};
 
 /// A new path for a database. The directory is deleted at the end.
 struct Directory(PathBuf);
@@ -47,7 +48,7 @@ fn people(directory: &Directory) -> Database {
     database
         .write(|tx| {
             for (id, name, age) in [(1, "Ada", Some(36)), (2, "Grace", Some(85)), (3, "Alan", None)] {
-                tx.create_with_key("Person", id)?.set("name", name)?.set("age", age)?;
+                tx.dynamic_mut().create_with_key("Person", id)?.set("name", name)?.set("age", age)?;
             }
             Ok::<_, Error>(())
         })
@@ -56,7 +57,7 @@ fn people(directory: &Directory) -> Database {
 }
 
 fn names(database: &Database, query: &str, arguments: &[Value]) -> Result<Vec<String>> {
-    database.query("Person", query, arguments)?.iter().map(|person| person?.get("name")).collect()
+    database.dynamic().query("Person", query, arguments)?.iter().map(|person| person?.get("name")).collect()
 }
 
 #[test]
@@ -65,14 +66,14 @@ fn objects_are_in_the_file() -> Result<()> {
     drop(people(&directory));
 
     let database = directory.config().open()?;
-    assert_eq!(database.classes(), ["Person"]);
-    assert_eq!(database.all("Person")?.len()?, 3);
-    let ada = database.find("Person", 1)?.unwrap();
+    assert_eq!(database.dynamic().classes(), ["Person"]);
+    assert_eq!(database.dynamic().all("Person")?.len()?, 3);
+    let ada = database.dynamic().find("Person", 1)?.unwrap();
     assert_eq!(ada.get::<&str>("name")?, "Ada");
     assert_eq!(ada.get::<Option<i64>>("age")?, Some(36));
-    assert_eq!(database.find("Person", 3)?.unwrap().get::<Option<i64>>("age")?, None);
-    assert!(database.find("Person", 4)?.is_none());
-    assert!(database.find("Person", "Ada")?.is_none());
+    assert_eq!(database.dynamic().find("Person", 3)?.unwrap().get::<Option<i64>>("age")?, None);
+    assert!(database.dynamic().find("Person", 4)?.is_none());
+    assert!(database.dynamic().find("Person", "Ada")?.is_none());
     Ok(())
 }
 
@@ -83,11 +84,11 @@ fn queries() -> Result<()> {
     assert_eq!(names(&database, "TRUEPREDICATE SORT(name DESC)", &[])?, ["Grace", "Alan", "Ada"]);
     assert_eq!(names(&database, "name BEGINSWITH $0 && age > $1", &["A".into(), 30.into()])?, ["Ada"]);
     assert_eq!(names(&database, "age == $0", &[Value::Null])?, ["Alan"]);
-    assert!(database.query("Person", "name ==", &[]).is_err());
-    assert!(database.query("Person", "name == $0", &[]).is_err());
-    assert!(database.query("Animal", "TRUEPREDICATE", &[]).is_err());
-    assert!(database.all("Person")?.get(3).is_err());
-    assert_eq!(database.query("Person", "age > 100", &[])?.first()?.map(|person| person.key()), None);
+    assert!(database.dynamic().query("Person", "name ==", &[]).is_err());
+    assert!(database.dynamic().query("Person", "name == $0", &[]).is_err());
+    assert!(database.dynamic().query("Animal", "TRUEPREDICATE", &[]).is_err());
+    assert!(database.dynamic().all("Person")?.get(3).is_err());
+    assert_eq!(database.dynamic().query("Person", "age > 100", &[])?.first()?.map(|person| person.key()), None);
     Ok(())
 }
 
@@ -95,11 +96,11 @@ fn queries() -> Result<()> {
 fn links_and_lists() -> Result<()> {
     let directory = Directory::new("links");
     let mut database = people(&directory);
-    let grace = database.find("Person", 2)?.unwrap().key();
-    let alan = database.find("Person", 3)?.unwrap().key();
-    let ada = database.find("Person", 1)?.unwrap().key();
+    let grace = database.dynamic().find("Person", 2)?.unwrap().key();
+    let alan = database.dynamic().find("Person", 3)?.unwrap().key();
+    let ada = database.dynamic().find("Person", 1)?.unwrap().key();
     database.write(|tx| {
-        let mut ada = tx.get_mut(ada)?.unwrap();
+        let mut ada = tx.dynamic_mut().get_mut(ada)?.unwrap();
         ada.set("best", grace)?;
         let mut friends = ada.list("friends")?;
         friends.push(alan)?;
@@ -117,20 +118,20 @@ fn links_and_lists() -> Result<()> {
         Ok::<_, Error>(())
     })?;
 
-    let person = database.get(ada)?.unwrap();
+    let person = database.dynamic().get(ada)?.unwrap();
     assert_eq!(person.linked("best")?.unwrap().get::<&str>("name")?, "Grace");
     assert_eq!(person.get::<Value>("best")?, Value::Link(grace));
-    assert_eq!(person.list("friends")?.iter().collect::<Result<Vec<nmdb::ObjectKey>>>()?, [grace, alan]);
+    assert_eq!(person.list("friends")?.iter().collect::<Result<Vec<nmdb::dynamic::ObjectKey>>>()?, [grace, alan]);
     assert_eq!(person.list("notes")?.iter().collect::<Result<Vec<&str>>>()?, ["three"]);
     assert_eq!(names(&database, "ANY friends.name == 'Alan'", &[])?, ["Ada"]);
     assert_eq!(names(&database, "best == $0", &[grace.into()])?, ["Ada"]);
 
     // Links to a deleted object go away.
-    database.write(|tx| tx.delete(grace))?;
-    let person = database.get(ada)?.unwrap();
+    database.write(|tx| tx.dynamic_mut().delete(grace))?;
+    let person = database.dynamic().get(ada)?.unwrap();
     assert!(person.linked("best")?.is_none());
     assert_eq!(person.list("friends")?.len()?, 1);
-    assert!(database.get(grace)?.is_none());
+    assert!(database.dynamic().get(grace)?.is_none());
     Ok(())
 }
 
@@ -145,8 +146,8 @@ fn sets_and_dictionaries() -> Result<()> {
         .property(Property::new("named", link()).dictionary());
     let mut database = directory.config().class(group).open()?;
     let (a, b) = database.write(|tx| {
-        let b = tx.create("Group")?.key();
-        let mut a = tx.create("Group")?;
+        let b = tx.dynamic_mut().create("Group")?.key();
+        let mut a = tx.dynamic_mut().create("Group")?;
         let mut tags = a.set_of("tags")?;
         for tag in ["x", "z", "y"] {
             assert!(tags.insert(tag)?);
@@ -176,20 +177,20 @@ fn sets_and_dictionaries() -> Result<()> {
         Ok::<_, Error>((a.key(), b))
     })?;
 
-    let group = database.get(a)?.unwrap();
+    let group = database.dynamic().get(a)?.unwrap();
     assert_eq!(group.set_of("tags")?.iter().collect::<Result<Vec<&str>>>()?, ["x", "y"]);
-    assert_eq!(group.set_of("others")?.iter().collect::<Result<Vec<nmdb::ObjectKey>>>()?, [b]);
+    assert_eq!(group.set_of("others")?.iter().collect::<Result<Vec<nmdb::dynamic::ObjectKey>>>()?, [b]);
     let mut sizes = group.dictionary("sizes")?.iter().collect::<Result<Vec<(&str, i64)>>>()?;
     sizes.sort();
     assert_eq!(sizes, [("one", 1), ("two", 2)]);
     assert!(group.dictionary("sizes")?.contains_key("one")?);
     let named = group.dictionary("named")?;
-    assert_eq!(named.get::<nmdb::ObjectKey>("b")?, Some(b));
-    assert_eq!(named.get::<Option<nmdb::ObjectKey>>("nobody")?, Some(None));
-    assert_eq!(database.query("Group", "tags == 'y' && sizes['two'] == 2", &[])?.len()?, 1);
+    assert_eq!(named.get::<nmdb::dynamic::ObjectKey>("b")?, Some(b));
+    assert_eq!(named.get::<Option<nmdb::dynamic::ObjectKey>>("nobody")?, Some(None));
+    assert_eq!(database.dynamic().query("Group", "tags == 'y' && sizes['two'] == 2", &[])?.len()?, 1);
 
     database.write(|tx| {
-        let mut group = tx.get_mut(a)?.unwrap();
+        let mut group = tx.dynamic_mut().get_mut(a)?.unwrap();
         group.set_of("tags")?.clear()?;
         group.dictionary("sizes")?.clear()?;
         assert!(group.view().set_of("tags")?.is_empty()?);
@@ -211,8 +212,8 @@ fn embedded_objects() -> Result<()> {
     let class = Class::new("Address").embedded().property(Property::new("city", Type::String));
     let mut database = directory.config().class(company).class(class).open()?;
     let key = database.write(|tx| {
-        assert!(tx.create("Address").is_err());
-        let mut company = tx.create("Company")?;
+        assert!(tx.dynamic_mut().create("Address").is_err());
+        let mut company = tx.dynamic_mut().create("Company")?;
         company.create_embedded("main")?.set("city", "Paris")?;
         company.create_embedded("main")?.set("city", "London")?;
         let mut others = company.list("others")?;
@@ -228,16 +229,16 @@ fn embedded_objects() -> Result<()> {
         assert!(company.list("parts")?.push_embedded().is_err());
         Ok::<_, Error>(company.key())
     })?;
-    let company = database.get(key)?.unwrap();
+    let company = database.dynamic().get(key)?.unwrap();
     assert_eq!(company.linked("main")?.unwrap().get::<&str>("city")?, "London");
     let others = company.list("others")?;
     assert_eq!((others.object(0)?.get("city")?, others.object(1)?.get("city")?), ("Oslo", "Rome"));
     assert!(others.object(2).is_err());
-    let home = company.dictionary("named")?.get::<nmdb::ObjectKey>("home")?.unwrap();
-    assert_eq!(database.get(home)?.unwrap().get::<&str>("city")?, "Bern");
-    assert_eq!(database.all("Address")?.len()?, 4);
-    database.write(|tx| tx.delete(key))?;
-    assert_eq!(database.all("Address")?.len()?, 0);
+    let home = company.dictionary("named")?.get::<nmdb::dynamic::ObjectKey>("home")?.unwrap();
+    assert_eq!(database.dynamic().get(home)?.unwrap().get::<&str>("city")?, "Bern");
+    assert_eq!(database.dynamic().all("Address")?.len()?, 4);
+    database.write(|tx| tx.dynamic_mut().delete(key))?;
+    assert_eq!(database.dynamic().all("Address")?.len()?, 0);
     Ok(())
 }
 
@@ -257,8 +258,8 @@ fn migrations() -> Result<()> {
     assert!(config().open().is_err());
 
     let fail = |_: &nmdb::View, new: &mut nmdb::Migration| {
-        new.delete_all("Person")?;
-        new.create("Animal").map(|_| ())
+        new.dynamic_mut().delete_all("Person")?;
+        new.dynamic_mut().create("Animal").map(|_| ())
     };
     let error = config().schema_version(1).migration(fail).open().err().unwrap();
     assert_eq!(error.to_string(), "The database has no class \"Animal\"");
@@ -267,27 +268,27 @@ fn migrations() -> Result<()> {
         assert_eq!((old.schema_version(), new.schema_version()), (0, 1));
         new.rename_property("Person", "name", "full_name")?;
         assert!(new.rename_property("Person", "size", "full_name").is_err());
-        for person in &old.all("Person")? {
+        for person in &old.dynamic().all("Person")? {
             let person = person?;
-            let (mut new_person, is_new) = new.find_or_create("Person", person.get::<i64>("id")?)?;
+            let (mut new_person, is_new) = new.dynamic_mut().find_or_create("Person", person.get::<i64>("id")?)?;
             assert!(!is_new);
             assert_eq!(new_person.get::<&str>("full_name")?, person.get::<&str>("name")?);
             let age = person.get::<Option<i64>>("age")?.map(|age| age.to_string());
             new_person.set("age_text", age.as_ref())?;
         }
-        new.create_with_key("Person", 4)?.set("full_name", "Barbara")?;
+        new.dynamic_mut().create_with_key("Person", 4)?.set("full_name", "Barbara")?;
         Ok(())
     };
     let database = config().schema_version(1).migration(migrate).open()?;
     assert_eq!(database.schema_version(), 1);
-    let ada = database.find("Person", 1)?.unwrap();
+    let ada = database.dynamic().find("Person", 1)?.unwrap();
     assert_eq!((ada.get("full_name")?, ada.get("age")?, ada.get("age_text")?), ("Ada", 36, "36"));
-    assert_eq!(database.find("Person", 3)?.unwrap().get::<Option<&str>>("age_text")?, None);
-    assert_eq!(database.find("Person", 4)?.unwrap().get::<&str>("full_name")?, "Barbara");
+    assert_eq!(database.dynamic().find("Person", 3)?.unwrap().get::<Option<&str>>("age_text")?, None);
+    assert_eq!(database.dynamic().find("Person", 4)?.unwrap().get::<&str>("full_name")?, "Barbara");
     drop(database);
     // It has happened already.
     let database = config().schema_version(1).migration(|_, _| panic!("a second migration")).open()?;
-    assert_eq!(database.all("Person")?.len()?, 4);
+    assert_eq!(database.dynamic().all("Person")?.len()?, 4);
     Ok(())
 }
 
@@ -295,21 +296,22 @@ fn migrations() -> Result<()> {
 fn frozen_databases() -> Result<()> {
     let directory = Directory::new("frozen");
     let mut database = people(&directory);
-    let grace = database.find("Person", 2)?.unwrap().key();
+    let grace = database.dynamic().find("Person", 2)?.unwrap().key();
     database.write(|tx| {
-        tx.get_mut(grace)?.unwrap().list("notes")?.push("a note")?;
+        tx.dynamic_mut().get_mut(grace)?.unwrap().list("notes")?.push("a note")?;
         Ok::<_, Error>(())
     })?;
     let frozen = database.freeze()?;
-    database.write(|tx| tx.delete_all("Person"))?;
+    database.write(|tx| tx.dynamic_mut().delete_all("Person"))?;
     let read = || {
         for _ in 0..20 {
-            assert_eq!(frozen.all("Person").unwrap().len().unwrap(), 3);
-            let ada = frozen.query("Person", "name == 'Ada' SORT(age ASC)", &[]).unwrap().first().unwrap().unwrap();
+            assert_eq!(frozen.dynamic().all("Person").unwrap().len().unwrap(), 3);
+            let ada =
+                frozen.dynamic().query("Person", "name == 'Ada' SORT(age ASC)", &[]).unwrap().first().unwrap().unwrap();
             assert_eq!(ada.get::<i64>("age").unwrap(), 36);
-            let grace = frozen.get(grace).unwrap().unwrap();
+            let grace = frozen.dynamic().get(grace).unwrap().unwrap();
             assert_eq!(grace.list("notes").unwrap().get::<&str>(0).unwrap(), "a note");
-            assert_eq!(frozen.find("Person", 3).unwrap().unwrap().get::<&str>("name").unwrap(), "Alan");
+            assert_eq!(frozen.dynamic().find("Person", 3).unwrap().unwrap().get::<&str>("name").unwrap(), "Alan");
         }
     };
     std::thread::scope(|scope| {
@@ -317,7 +319,7 @@ fn frozen_databases() -> Result<()> {
         threads.into_iter().for_each(|thread| thread.join().unwrap());
     });
     drop(database);
-    std::thread::spawn(move || assert_eq!(frozen.all("Person").unwrap().len().unwrap(), 3)).join().unwrap();
+    std::thread::spawn(move || assert_eq!(frozen.dynamic().all("Person").unwrap().len().unwrap(), 3)).join().unwrap();
     Ok(())
 }
 
@@ -338,27 +340,27 @@ fn a_failed_transaction_changes_nothing() -> Result<()> {
     let directory = Directory::new("rollback");
     let mut database = people(&directory);
     let result: Result<()> = database.write(|tx| {
-        tx.delete_all("Person")?;
-        assert!(tx.all("Person")?.is_empty()?);
-        tx.create_with_key("Person", 7)?.set("name", 5)?;
+        tx.dynamic_mut().delete_all("Person")?;
+        assert!(tx.dynamic().all("Person")?.is_empty()?);
+        tx.dynamic_mut().create_with_key("Person", 7)?.set("name", 5)?;
         Ok(())
     });
     assert!(result.is_err());
-    assert_eq!(database.all("Person")?.len()?, 3);
+    assert_eq!(database.dynamic().all("Person")?.len()?, 3);
 
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         database.write(|tx| -> Result<()> {
-            tx.delete_all("Person")?;
+            tx.dynamic_mut().delete_all("Person")?;
             panic!("in a transaction")
         })
     }));
     assert!(panicked.is_err());
-    assert_eq!(database.all("Person")?.len()?, 3);
+    assert_eq!(database.dynamic().all("Person")?.len()?, 3);
 
     let mut transaction = database.begin()?;
-    transaction.delete_all("Person")?;
+    transaction.dynamic_mut().delete_all("Person")?;
     drop(transaction);
-    assert_eq!(database.all("Person")?.len()?, 3);
+    assert_eq!(database.dynamic().all("Person")?.len()?, 3);
     Ok(())
 }
 
@@ -366,16 +368,16 @@ fn a_failed_transaction_changes_nothing() -> Result<()> {
 fn errors() -> Result<()> {
     let directory = Directory::new("errors");
     let mut database = people(&directory);
-    let ada = database.find("Person", 1)?.unwrap();
+    let ada = database.dynamic().find("Person", 1)?.unwrap();
     assert!(ada.get::<i64>("name").is_err());
     assert!(ada.get::<i64>("size").is_err());
     assert!(ada.get::<Value>("notes").is_err());
     assert!(ada.list("name").is_err());
     database.write(|tx| {
-        assert!(tx.create("Person").is_err());
-        assert!(tx.create_with_key("Person", 1).is_err());
-        assert!(tx.create_with_key("Person", "one").is_err());
-        let (mut ada, is_new) = tx.find_or_create("Person", 1)?;
+        assert!(tx.dynamic_mut().create("Person").is_err());
+        assert!(tx.dynamic_mut().create_with_key("Person", 1).is_err());
+        assert!(tx.dynamic_mut().create_with_key("Person", "one").is_err());
+        let (mut ada, is_new) = tx.dynamic_mut().find_or_create("Person", 1)?;
         assert!(!is_new);
         assert!(ada.set("name", Value::Null).is_err());
         assert!(ada.set("notes", "a").is_err());
@@ -393,7 +395,10 @@ fn errors() -> Result<()> {
 fn kinds_of_errors() -> Result<()> {
     let directory = Directory::new("kinds");
     people(&directory).write(|tx| {
-        assert_eq!(tx.create_with_key("Person", 1).err().map(|error| error.kind()), Some(ErrorKind::DuplicateKey));
+        assert_eq!(
+            tx.dynamic_mut().create_with_key("Person", 1).err().map(|error| error.kind()),
+            Some(ErrorKind::DuplicateKey)
+        );
         Ok::<_, Error>(())
     })?;
     let refused = |config: Config| config.open().err().unwrap();
@@ -424,7 +429,7 @@ fn versions() -> Result<()> {
     let path = directory.0.join("test.nmdb");
     std::thread::spawn(move || {
         let mut database = Config::new(path).open().unwrap();
-        database.write(|tx| tx.delete_all("Person")).unwrap();
+        database.write(|tx| tx.dynamic_mut().delete_all("Person")).unwrap();
     })
     .join()
     .unwrap();
@@ -432,7 +437,7 @@ fn versions() -> Result<()> {
     assert_eq!(names(&database, "name == 'Ada'", &[])?, ["Ada"]);
     assert!(database.refresh()?);
     assert!(!database.refresh()?);
-    assert!(database.all("Person")?.is_empty()?);
+    assert!(database.dynamic().all("Person")?.is_empty()?);
     Ok(())
 }
 
@@ -467,7 +472,7 @@ fn values_of_every_type() -> Result<()> {
         }
         let mut database = config.open()?;
         let key = database.write(|tx| {
-            let mut object = tx.create("Values")?;
+            let mut object = tx.dynamic_mut().create("Values")?;
             for (name, _, value) in types.clone() {
                 object.set(name, value)?.set(&format!("{name}_optional"), value)?;
                 assert_eq!(object.get::<Value>(&format!("{name}_optional"))?, value);
@@ -488,7 +493,7 @@ fn values_of_every_type() -> Result<()> {
             }
             Ok::<_, Error>(object.key())
         })?;
-        let object = database.get(key)?.unwrap();
+        let object = database.dynamic().get(key)?.unwrap();
         for (name, _, value) in types.clone() {
             assert_eq!(object.get::<Value>(name)?, value);
             assert_eq!(object.get::<Value>(&format!("{name}_optional"))?, Value::Null);
@@ -510,9 +515,9 @@ fn values_of_every_type() -> Result<()> {
 fn watching() -> Result<()> {
     let directory = Directory::new("watching");
     let mut database = people(&directory);
-    let mut by_name = database.query("Person", "TRUEPREDICATE SORT(name ASC)", &[])?.watch()?;
-    let mut ada = database.find("Person", 1)?.unwrap().watch()?;
-    let mut friends = database.find("Person", 1)?.unwrap().list("friends")?.watch()?;
+    let mut by_name = database.dynamic().query("Person", "TRUEPREDICATE SORT(name ASC)", &[])?.watch()?;
+    let mut ada = database.dynamic().find("Person", 1)?.unwrap().watch()?;
+    let mut friends = database.dynamic().find("Person", 1)?.unwrap().list("friends")?.watch()?;
     assert!(by_name.changes().is_empty());
 
     // The first element has no changes.
@@ -530,7 +535,7 @@ fn watching() -> Result<()> {
     let path = directory.0.join("test.nmdb");
     std::thread::spawn(move || {
         let mut database = Config::new(path).open().unwrap();
-        database.write(|tx| tx.create_with_key("Person", 100)?.set("name", "Aaron").map(drop)).unwrap();
+        database.write(|tx| tx.dynamic_mut().create_with_key("Person", 100)?.set("name", "Aaron").map(drop)).unwrap();
     })
     .join()
     .unwrap();
@@ -540,7 +545,7 @@ fn watching() -> Result<()> {
     assert!(changes.deletions.is_empty() && changes.modifications.is_empty());
 
     database.write(|tx| {
-        tx.find_or_create("Person", 1)?.0.set("age", 50)?.add("age", 1)?;
+        tx.dynamic_mut().find_or_create("Person", 1)?.0.set("age", 50)?.add("age", 1)?;
         Ok::<_, Error>(())
     })?;
     database.refresh()?;
@@ -550,7 +555,7 @@ fn watching() -> Result<()> {
     let [changes] = &*ada.changes() else { panic!() };
     assert_eq!(changes.properties, ["age"]);
 
-    database.write(|tx| tx.delete_all("Person"))?;
+    database.write(|tx| tx.dynamic_mut().delete_all("Person"))?;
     database.refresh()?;
     let [changes] = &*by_name.changes() else { panic!() };
     assert_eq!(changes.deletions.len(), before.len() + 1);
@@ -567,23 +572,23 @@ fn watching_collections() -> Result<()> {
         .property(Property::new("dictionary", Type::Int).dictionary());
     let mut database = directory.config().class(class).open()?;
     let shelf = database.write(|tx| {
-        let mut shelf = tx.create("Shelf")?;
+        let mut shelf = tx.dynamic_mut().create("Shelf")?;
         for (key, value) in [("a", 1), ("b", 2), ("c", 3)] {
             shelf.set_of("set")?.insert(value)?;
             shelf.dictionary("dictionary")?.insert(key, value)?;
         }
         Ok::<_, Error>(shelf.key())
     })?;
-    let mut set = database.get(shelf)?.unwrap().set_of("set")?.watch()?;
-    let mut dictionary = database.get(shelf)?.unwrap().dictionary("dictionary")?.watch()?;
-    let unused = database.get(shelf)?.unwrap().dictionary("dictionary")?.watch()?;
+    let mut set = database.dynamic().get(shelf)?.unwrap().set_of("set")?.watch()?;
+    let mut dictionary = database.dynamic().get(shelf)?.unwrap().dictionary("dictionary")?.watch()?;
+    let unused = database.dynamic().get(shelf)?.unwrap().dictionary("dictionary")?.watch()?;
     database.refresh()?;
     drop(unused);
     assert!(set.changes()[0].is_empty() && dictionary.changes()[0].is_empty());
 
     for step in [1, 2] {
         database.write(|tx| {
-            let mut shelf = tx.get_mut(shelf)?.unwrap();
+            let mut shelf = tx.dynamic_mut().get_mut(shelf)?.unwrap();
             if step == 1 {
                 shelf.set_of("set")?.insert(0)?;
                 shelf.dictionary("dictionary")?.remove("a")?;
@@ -605,7 +610,7 @@ fn watching_collections() -> Result<()> {
     assert_eq!((changes.len(), dictionary.changes().len()), (2, 0));
 
     // A frozen database never changes.
-    assert!(database.freeze()?.all("Shelf")?.watch().is_err());
+    assert!(database.freeze()?.dynamic().all("Shelf")?.watch().is_err());
     // The database stays open for these.
     drop(database);
     assert!(set.changes().is_empty());
@@ -616,7 +621,7 @@ fn watching_collections() -> Result<()> {
 fn watching_while_others_write() -> Result<()> {
     let directory = Directory::new("watching-others");
     let mut database = people(&directory);
-    let mut watch = database.all("Person")?.watch()?;
+    let mut watch = database.dynamic().all("Person")?.watch()?;
     database.refresh()?;
     watch.changes();
     let writers: Vec<_> = (0..3)
@@ -625,7 +630,9 @@ fn watching_while_others_write() -> Result<()> {
             std::thread::spawn(move || {
                 let mut database = Config::new(path).open().unwrap();
                 for i in 0..20 {
-                    database.write(|tx| tx.create_with_key("Person", 1000 * (writer + 1) + i).map(drop)).unwrap();
+                    database
+                        .write(|tx| tx.dynamic_mut().create_with_key("Person", 1000 * (writer + 1) + i).map(drop))
+                        .unwrap();
                 }
             })
         })
@@ -634,7 +641,7 @@ fn watching_while_others_write() -> Result<()> {
     while count < 63 {
         database.refresh()?;
         count += watch.changes().iter().map(|changes| changes.insertions.len()).sum::<usize>();
-        assert_eq!(count, database.all("Person")?.len()?);
+        assert_eq!(count, database.dynamic().all("Person")?.len()?);
     }
     writers.into_iter().for_each(|writer| writer.join().unwrap());
     Ok(())
@@ -647,7 +654,7 @@ fn failed_first_insertion() -> Result<()> {
     let class = Class::new("Page").property(Property::new("list", Type::Any).list());
     let config = directory.config().class(class);
     let page = config.clone().open()?.write(|tx| {
-        let mut page = tx.create("Page")?;
+        let mut page = tx.dynamic_mut().create("Page")?;
         let mut list = page.list("list")?;
         for i in 0..100 {
             assert!(list.insert_list(0)?.insert(7, i).is_err());
@@ -657,7 +664,7 @@ fn failed_first_insertion() -> Result<()> {
         Ok::<_, Error>(page.key())
     })?;
     let database = config.open()?;
-    let page = database.get(page)?.unwrap();
+    let page = database.dynamic().get(page)?.unwrap();
     let list = page.list("list")?;
     assert_eq!(list.len()?, 300);
     for i in 0..100 {
@@ -682,7 +689,7 @@ fn collections_as_values() -> Result<()> {
     let config = directory.config().class(class);
     let mut database = config.clone().open()?;
     let page = database.write(|tx| {
-        let mut page = tx.create("Page")?;
+        let mut page = tx.dynamic_mut().create("Page")?;
         assert!(page.list("value").is_err() && page.dictionary("value").is_err());
         let mut any = page.set_dictionary("value")?;
         any.insert("title", "Rust")?;
@@ -716,10 +723,10 @@ fn collections_as_values() -> Result<()> {
     drop(database);
 
     let mut database = config.open()?;
-    assert!(database.query("Page", "value == $0", &[Value::List]).is_err());
-    assert_eq!(database.query("Page", "value.authors[1] == 'Ada'", &[])?.len()?, 1);
+    assert!(database.dynamic().query("Page", "value == $0", &[Value::List]).is_err());
+    assert_eq!(database.dynamic().query("Page", "value.authors[1] == 'Ada'", &[])?.len()?, 1);
     let mut watch = {
-        let page = database.get(page)?.unwrap();
+        let page = database.dynamic().get(page)?.unwrap();
         assert_eq!(page.get::<Value>("value")?, Value::Dictionary);
         let any = page.dictionary("value")?;
         let mut values: Vec<(&str, Value)> = any.iter().collect::<Result<_>>()?;
@@ -740,7 +747,7 @@ fn collections_as_values() -> Result<()> {
     watch.changes();
 
     database.write(|tx| {
-        let mut page = tx.get_mut(page)?.unwrap();
+        let mut page = tx.dynamic_mut().get_mut(page)?.unwrap();
         page.dictionary("value")?.list("authors")?.unwrap().dictionary(2)?.insert("name", "Alan")?;
         page.dictionary("value")?.list("authors")?.unwrap().remove(0)?;
         Ok::<_, Error>(())
@@ -750,15 +757,15 @@ fn collections_as_values() -> Result<()> {
     assert_eq!((&*changes[0].deletions, &*changes[0].modifications), (&[0][..], &[2][..]));
 
     database.write(|tx| {
-        let mut page = tx.get_mut(page)?.unwrap();
+        let mut page = tx.dynamic_mut().get_mut(page)?.unwrap();
         page.set("value", 1)?.set("indexed", Value::Null)?;
         page.list("list")?.set(0, "text")?;
         Ok::<_, Error>(())
     })?;
     database.refresh()?;
     assert_eq!(watch.changes().last().unwrap().deletions, [0, 1]);
-    assert_eq!(database.get(page)?.unwrap().get::<Value>("value")?, Value::Int(1));
-    assert!(database.get(page)?.unwrap().list("list")?.list(0).is_err());
+    assert_eq!(database.dynamic().get(page)?.unwrap().get::<Value>("value")?, Value::Int(1));
+    assert!(database.dynamic().get(page)?.unwrap().list("list")?.list(0).is_err());
     Ok(())
 }
 
@@ -778,15 +785,15 @@ fn times() -> Result<()> {
     ] {
         assert_eq!(Value::from(time), value);
         let key = database.write(|tx| {
-            let mut event = tx.create("Event")?;
+            let mut event = tx.dynamic_mut().create("Event")?;
             event.set("at", time)?;
             Ok::<_, Error>(event.key())
         })?;
-        let event = database.get(key)?.unwrap();
+        let event = database.dynamic().get(key)?.unwrap();
         assert_eq!((event.get::<SystemTime>("at")?, event.get::<Value>("at")?), (time, value));
     }
-    assert_eq!(database.query("Event", "at < $0", &[UNIX_EPOCH.into()])?.len()?, 2);
-    assert_eq!(database.all("Event")?.max::<SystemTime>("at")?, Some(now));
+    assert_eq!(database.dynamic().query("Event", "at < $0", &[UNIX_EPOCH.into()])?.len()?, 2);
+    assert_eq!(database.dynamic().all("Event")?.max::<SystemTime>("at")?, Some(now));
     // The largest times of a file, which `SystemTime` has too, and a value that is no time.
     let ends = [Value::Timestamp(i64::MAX, 999_999_999), Value::Timestamp(i64::MIN + 1, -999_999_999)];
     for end in ends {
@@ -801,7 +808,8 @@ fn full_text() -> Result<()> {
     let directory = Directory::new("full-text");
     let class = |body: Property| Class::new("Page").property(body);
     let body = || Property::new("body", Type::String);
-    let count = |database: &Database, words: &str| database.query("Page", "body TEXT $0", &[words.into()])?.len();
+    let count =
+        |database: &Database, words: &str| database.dynamic().query("Page", "body TEXT $0", &[words.into()])?.len();
     // The index can come later, also in place of another one. A migration without a function made one that was empty.
     for (i, before) in [body(), body().full_text().indexed()].into_iter().enumerate() {
         for has_function in [false, true] {
@@ -809,7 +817,7 @@ fn full_text() -> Result<()> {
             let mut database = config(before.clone()).open()?;
             database.write(|tx| {
                 for text in ["Rust databases", "A file in Rust", "Crème brûlée"] {
-                    tx.create("Page")?.set("body", text)?;
+                    tx.dynamic_mut().create("Page")?.set("body", text)?;
                 }
                 Ok::<_, Error>(())
             })?;
@@ -825,7 +833,7 @@ fn full_text() -> Result<()> {
                 for (words, found) in [("rust", 2), ("rust -file", 1), ("data*", 1), ("creme", 1), ("rust creme", 0), ("new", more)] {
                     assert_eq!(count(&database, words)?, found, "{words}, {i}, {has_function}");
                 }
-                database.write(|tx| tx.create("Page")?.set("body", "something new").map(drop))?;
+                database.write(|tx| tx.dynamic_mut().create("Page")?.set("body", "something new").map(drop))?;
             }
         }
     }
@@ -846,7 +854,7 @@ fn aggregates() -> Result<()> {
         .property(Property::new("sizes", Type::Int).list());
     let mut database = directory.config().class(class).open()?;
     let nothing = |database: &Database, query: &str| -> Result<()> {
-        let sales = database.query("Sale", query, &[])?;
+        let sales = database.dynamic().query("Sale", query, &[])?;
         assert_eq!((sales.min::<i64>("count")?, sales.max::<f64>("price")?, sales.average::<f64>("count")?), (None, None, None));
         assert_eq!(sales.sum::<i64>("count")?, 0);
         assert_eq!((sales.sum::<f64>("price")?, sales.sum::<nmdb::Decimal>("tax")?), (0.0, 0.into()));
@@ -855,16 +863,21 @@ fn aggregates() -> Result<()> {
     nothing(&database, "TRUEPREDICATE")?;
     database.write(|tx| {
         for (count, price, tax) in [(Some(3), 1.5, "0.10"), (None, 2.0, "0.20"), (Some(-1), 0.5, "0.30")] {
-            tx.create("Sale")?.set("count", count)?.set("price", price)?.set("tax", tax.parse::<nmdb::Decimal>()?)?.set("any", tax)?;
+            tx.dynamic_mut()
+                .create("Sale")?
+                .set("count", count)?
+                .set("price", price)?
+                .set("tax", tax.parse::<nmdb::Decimal>()?)?
+                .set("any", tax)?;
         }
         Ok::<_, Error>(())
     })?;
     nothing(&database, "price > 100")?;
     // All objects, a query, and results in an order.
     for sales in [
-        database.all("Sale")?,
-        database.query("Sale", "price > 0", &[])?,
-        database.query("Sale", "price > 0 SORT(price ASC)", &[])?,
+        database.dynamic().all("Sale")?,
+        database.dynamic().query("Sale", "price > 0", &[])?,
+        database.dynamic().query("Sale", "price > 0 SORT(price ASC)", &[])?,
     ] {
         assert_eq!((sales.min("count")?, sales.max("count")?, sales.sum::<i64>("count")?), (Some(-1), Some(3), 2));
         assert_eq!((sales.average("count")?, sales.sum::<f64>("price")?), (Some(1.0), 4.0));
@@ -889,11 +902,11 @@ fn objects_of_collections() -> Result<()> {
         .property(Property::new("ints", Type::Int).list());
     let mut database = directory.config().class(person()).class(team).open()?;
     let team = database.write(|tx| {
-        let ada = tx.create_with_key("Person", 1)?.set("name", "Ada")?.key();
-        let alan = tx.create_with_key("Person", 2)?.set("name", "Alan")?.key();
-        assert!(tx.find_mut("Person", 3)?.is_none());
-        tx.find_mut("Person", 2)?.unwrap().set("name", "Alan T.")?;
-        let mut team = tx.create("Team")?;
+        let ada = tx.dynamic_mut().create_with_key("Person", 1)?.set("name", "Ada")?.key();
+        let alan = tx.dynamic_mut().create_with_key("Person", 2)?.set("name", "Alan")?.key();
+        assert!(tx.dynamic_mut().find_mut("Person", 3)?.is_none());
+        tx.dynamic_mut().find_mut("Person", 2)?.unwrap().set("name", "Alan T.")?;
+        let mut team = tx.dynamic_mut().create("Team")?;
         for person in [alan, ada, alan] {
             team.list("list")?.push(person)?;
             team.set_of("set")?.insert(person)?;
@@ -908,8 +921,8 @@ fn objects_of_collections() -> Result<()> {
         assert_eq!((team.view().list("any")?.index_of(5)?, team.view().list("ints")?.index_of(6)?), (Some(3), None));
         Ok::<_, Error>(team.key())
     })?;
-    let team = database.get(team)?.unwrap();
-    let name = |person: Result<nmdb::Object>| person?.get::<String>("name");
+    let team = database.dynamic().get(team)?.unwrap();
+    let name = |person: Result<nmdb::dynamic::Object>| person?.get::<String>("name");
     assert_eq!(team.list("list")?.objects().map(name).collect::<Result<Vec<_>>>()?, ["Alan T.", "Ada", "Alan T."]);
     let mut set = team.set_of("set")?.objects().map(name).collect::<Result<Vec<_>>>()?;
     set.sort();
@@ -928,11 +941,14 @@ fn deleting_what_a_query_finds() -> Result<()> {
     let directory = Directory::new("delete-where");
     let mut database = people(&directory);
     database.write(|tx| {
-        assert_eq!(tx.delete_where("Person", "name BEGINSWITH $0 SORT(name ASC) LIMIT(1)", &["A".into()])?, 1);
-        assert_eq!(tx.delete_where("Person", "name == 'Ada'", &[])?, 0);
-        assert!(tx.delete_where("Person", "size == 1", &[]).is_err());
-        assert_eq!(tx.delete_where("Person", "TRUEPREDICATE", &[])?, 2);
-        assert_eq!(tx.delete_where("Person", "TRUEPREDICATE", &[])?, 0);
+        assert_eq!(
+            tx.dynamic_mut().delete_where("Person", "name BEGINSWITH $0 SORT(name ASC) LIMIT(1)", &["A".into()])?,
+            1
+        );
+        assert_eq!(tx.dynamic_mut().delete_where("Person", "name == 'Ada'", &[])?, 0);
+        assert!(tx.dynamic_mut().delete_where("Person", "size == 1", &[]).is_err());
+        assert_eq!(tx.dynamic_mut().delete_where("Person", "TRUEPREDICATE", &[])?, 2);
+        assert_eq!(tx.dynamic_mut().delete_where("Person", "TRUEPREDICATE", &[])?, 0);
         Ok(())
     })
 }
@@ -954,20 +970,21 @@ fn copies_and_compacting() -> Result<()> {
         assert_eq!(names(&config.open()?, "TRUEPREDICATE SORT(name ASC)", &[])?, ["Ada", "Alan", "Grace"]);
     }
 
-    database.write(|tx| tx.find_mut("Person", 1)?.unwrap().set("name", &"a".repeat(1 << 20)).map(drop))?;
-    database.write(|tx| tx.find_mut("Person", 1)?.unwrap().set("name", "Ada").map(drop))?;
+    database
+        .write(|tx| tx.dynamic_mut().find_mut("Person", 1)?.unwrap().set("name", &"a".repeat(1 << 20)).map(drop))?;
+    database.write(|tx| tx.dynamic_mut().find_mut("Person", 1)?.unwrap().set("name", "Ada").map(drop))?;
     let size = || std::fs::metadata(path("test.nmdb")).unwrap().len();
     let large = size();
     // Something else needs the file as it is.
     let frozen = database.freeze()?;
     assert!(!database.compact()?);
-    assert_eq!(frozen.all("Person")?.len()?, 3);
+    assert_eq!(frozen.dynamic().all("Person")?.len()?, 3);
     drop(frozen);
-    let mut watch = database.all("Person")?.watch()?;
+    let mut watch = database.dynamic().all("Person")?.watch()?;
     database.refresh()?;
     assert!(!database.compact()?);
     watch.changes();
-    database.write(|tx| tx.delete_where("Person", "name == 'Alan'", &[]))?;
+    database.write(|tx| tx.dynamic_mut().delete_where("Person", "name == 'Alan'", &[]))?;
     database.refresh()?;
     assert_eq!(watch.changes()[0].deletions.len(), 1);
     drop(watch);
@@ -976,7 +993,7 @@ fn copies_and_compacting() -> Result<()> {
     let (opened, wait) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
         let mut database = other.open().unwrap();
-        database.write(|tx| tx.create_with_key("Person", 9)?.set("name", "Barbara").map(drop)).unwrap();
+        database.write(|tx| tx.dynamic_mut().create_with_key("Person", 9)?.set("name", "Barbara").map(drop)).unwrap();
         opened.send(()).unwrap();
         receiver.recv().unwrap_err();
     });
@@ -989,7 +1006,7 @@ fn copies_and_compacting() -> Result<()> {
 
     assert!(database.compact()?);
     assert!(size() < large / 100, "{} bytes, and {large} before", size());
-    database.write(|tx| tx.create_with_key("Person", 10)?.set("name", "Edsger").map(drop))?;
+    database.write(|tx| tx.dynamic_mut().create_with_key("Person", 10)?.set("name", "Edsger").map(drop))?;
     drop(database);
     assert_eq!(names(&directory.config().open()?, "TRUEPREDICATE SORT(name ASC)", &[])?, ["Ada", "Barbara", "Edsger", "Grace"]);
     Ok(())
@@ -1000,7 +1017,7 @@ fn copies_and_compacting() -> Result<()> {
 fn write_in_another_process() -> Result<()> {
     let Some(path) = std::env::var_os("NMDB_TEST_WRITE") else { return Ok(()) };
     let mut database = Config::new(PathBuf::from(path)).open()?;
-    database.write(|tx| tx.create_with_key("Person", 4)?.set("name", "Edsger").map(|_| ()))
+    database.write(|tx| tx.dynamic_mut().create_with_key("Person", 4)?.set("name", "Edsger").map(|_| ()))
 }
 
 #[test]
@@ -1013,7 +1030,7 @@ fn waiting_for_others() -> Result<()> {
     assert!(!database.changed().wait(Duration::from_millis(50))?);
 
     // Another process.
-    let mut others = database.query("Person", "name == 'Edsger'", &[])?.watch()?;
+    let mut others = database.dynamic().query("Person", "name == 'Edsger'", &[])?.watch()?;
     database.refresh()?;
     others.changes();
     let mut process = Command::new(std::env::current_exe().unwrap())
@@ -1025,7 +1042,7 @@ fn waiting_for_others() -> Result<()> {
     assert!(database.changed().wait(limit)?);
     assert!(process.wait().unwrap().success());
     // It waits for a version that is newer than the one of the database, so it returns until that is refreshed.
-    assert!(database.changed().wait(Duration::MAX)? && database.find("Person", 4)?.is_none());
+    assert!(database.changed().wait(Duration::MAX)? && database.dynamic().find("Person", 4)?.is_none());
     assert!(database.refresh()?);
     assert_eq!(others.changes()[0].insertions, [0]);
     assert!(!database.changed().wait(Duration::ZERO)?);
@@ -1043,9 +1060,9 @@ fn waiting_for_others() -> Result<()> {
     std::thread::scope(|scope| {
         let writer = scope.spawn(move || {
             let mut database = config.open()?;
-            (10..60).try_for_each(|id| database.write(|tx| tx.create_with_key("Person", id).map(|_| ())))
+            (10..60).try_for_each(|id| database.write(|tx| tx.dynamic_mut().create_with_key("Person", id).map(|_| ())))
         });
-        while database.all("Person")?.len()? < 54 {
+        while database.dynamic().all("Person")?.len()? < 54 {
             let mut changed = pin!(database.changed());
             while changed.as_mut().poll(&mut context)?.is_pending() {
                 std::thread::park_timeout(limit);

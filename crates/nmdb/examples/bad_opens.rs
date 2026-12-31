@@ -2,10 +2,11 @@
 //!
 //! `tests/abort.rs` runs this built with `panic = "abort"`: there, an error that unwinds ends the program.
 
+use nmdb::Config;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use nmdb::{Class, Config, Property, Type};
+use nmdb::dynamic::{Class, Property, Type};
 
 fn config(path: impl AsRef<Path>) -> Config {
     Config::new(path).class(Class::new("Note").property(Property::new("text", Type::String)))

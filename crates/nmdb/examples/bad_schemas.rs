@@ -4,7 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use nmdb::{Class, Config, Error, Property, Type};
+use nmdb::dynamic::{Class, Property, Type};
+use nmdb::{Config, Error};
 
 fn note(ty: Type) -> Class {
     Class::new("Note").property(Property::new("text", ty))
@@ -48,7 +49,7 @@ fn main() {
     refuse("other classes than an open database", config(path, 2, note(Type::Int)).open(), "Migration is required");
     let two_notes = database.write(|transaction| {
         for _ in 0..2 {
-            transaction.create("Note")?.set("text", "the same")?;
+            transaction.dynamic_mut().create("Note")?.set("text", "the same")?;
         }
         Ok::<_, Error>(())
     });
@@ -93,10 +94,11 @@ fn main() {
     let migrated = config(path, 3, other).migration(|_, database| database.rename_property("Note", "text", "title"));
     refuse("a new name with another type", migrated.open(), "would change from type");
 
-    let migrated = config(path, 3, note(Type::Int)).migration(|_, database| database.create("Nothing").map(drop));
+    let migrated =
+        config(path, 3, note(Type::Int)).migration(|_, database| database.dynamic_mut().create("Nothing").map(drop));
     refuse("an error of the program", migrated.open(), "Nothing");
 
     // Nothing of that is in the file.
     let database = config(path, 2, note(Type::String)).open().unwrap();
-    assert_eq!(database.all("Note").unwrap().len(), Ok(2));
+    assert_eq!(database.dynamic().all("Note").unwrap().len(), Ok(2));
 }

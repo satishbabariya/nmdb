@@ -16,7 +16,7 @@ use crate::object_store::values::check_value_assignable_in;
 use crate::types::Mixed;
 
 /// What finds an object again, also after a write. It is no promise that the object still exists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectKey {
     pub(super) class: u32,
     pub(super) key: i64,
@@ -54,7 +54,7 @@ impl<'a> Object<'a> {
         let (value, class) = self.with_property(name, |property| {
             check_no_collection(property)?;
             let value = self.obj.value(property.column_key); // Throws
-                                                             // SAFETY: the data is in the file or in the memory of the database. It stays there as long as the database is borrowed,
+            // SAFETY: the data is in the file or in the memory of the database. It stays there as long as the database is borrowed,
             // because only what has the database alone writes to it or goes to another version.
             Ok((unsafe { value.outliving() }, self.target(property, &value))) // Throws
         })?;

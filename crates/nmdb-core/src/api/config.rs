@@ -6,11 +6,14 @@ use std::sync::{Arc, Once};
 
 use super::changed::{OneThread, Signal};
 use super::error::{attempt, Error, Result};
+use super::typed::{Entity, Models};
 use crate::logger::{level, set_default_level, LogCategory};
 use crate::object_store::object_schema::{ObjectSchema, EMBEDDED, TOP_LEVEL, Property as CoreProperty, PropertyType};
 use crate::object_store::schema::Schema;
 use crate::object_store::shared_database::config::MigrationFunction;
 use crate::object_store::shared_database::{Database as CoreDatabase, DatabaseConfig, DatabaseRef};
+use crate::parser::lexer::is_plain_name;
+use std::borrow::Cow;
 use super::database::{Migration, Database, View};
 
 /// The type of a property.
@@ -118,12 +121,25 @@ impl Property {
             name: self.name.as_bytes().into(),
             property_type: PropertyType(base.0 | flags),
             object_type: if let Type::Link(class) = &self.value { class.as_bytes().into() } else { Default::default() },
+            // It is not in the file.
+            public_name: match name_in_queries(&self.name) {
+                Cow::Borrowed(_) => Default::default(),
+                Cow::Owned(alias) => alias.as_bytes().into(),
+            },
             is_primary,
             is_indexed: self.is_indexed,
             is_fulltext_indexed: self.is_full_text,
             ..Default::default()
         }
     }
+}
+
+/// What a property is called in the text of a query. That is another name if the language of queries has a word like this, such as `any`.
+pub(super) fn name_in_queries(name: &str) -> Cow<'_, str> {
+    if is_plain_name(name) {
+        return name.into();
+    }
+    name.bytes().fold("nmdb_name_".to_owned(), |text, byte| text + &format!("{byte:02x}")).into()
 }
 
 /// A class of objects.
@@ -143,6 +159,12 @@ impl Class {
     /// Adds a property whose value is another one in each object, and which finds the object.
     pub fn primary_key(mut self, name: impl Into<String>, value: Type) -> Self {
         self.primary_key = Some(Property::new(name, value));
+        self
+    }
+
+    /// As [`primary_key`](Self::primary_key), with a property. It can be [`optional`](Property::optional).
+    pub fn key(mut self, property: Property) -> Self {
+        self.primary_key = Some(property);
         self
     }
 
@@ -173,7 +195,8 @@ impl Class {
 #[derive(Clone)]
 pub struct Config {
     path: PathBuf,
-    classes: Vec<Class>,
+    /// The classes with their models, if they have one.
+    models: Models,
     version: u64,
     encryption_key: Option<Box<[u8; 64]>>,
     in_memory: bool,
@@ -183,12 +206,27 @@ pub struct Config {
 impl Config {
     /// The file is made if there is none.
     pub fn new(path: impl AsRef<Path>) -> Self {
-        Config { path: path.as_ref().into(), classes: Vec::new(), version: 0, encryption_key: None, in_memory: false, migration: None }
+        Config {
+            path: path.as_ref().into(),
+            models: Models::default(),
+            version: 0,
+            encryption_key: None,
+            in_memory: false,
+            migration: None,
+        }
     }
 
-    /// Adds a class. Without any, the database has those that are in the file.
+    /// Adds a model, and all that it has links to or parts of.
+    ///
+    /// Without a model or a [`class`](Self::class), the database has the classes that are in the file.
+    pub fn model<T: Entity>(mut self) -> Self {
+        self.models.add::<T>();
+        self
+    }
+
+    /// Adds a class that is not a model.
     pub fn class(mut self, class: Class) -> Self {
-        self.classes.push(class);
+        self.models.classes.push(class);
         self
     }
 
@@ -240,8 +278,8 @@ impl Config {
             scheduler: Some(Arc::new(OneThread::new(signal.clone()))),
             ..DatabaseConfig::default()
         };
-        if !self.classes.is_empty() {
-            config.schema = Some(Schema::from(self.classes.iter().map(Class::to_core).collect::<Vec<_>>()));
+        if !self.models.classes.is_empty() {
+            config.schema = Some(Schema::from(self.models.classes.iter().map(Class::to_core).collect::<Vec<_>>()));
             config.schema_version = self.version;
             config.migration_function = self.migration.clone();
         }

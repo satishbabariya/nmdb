@@ -1,0 +1,17 @@
+[package]
+name = "nmdb-macros"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "The macro of nmdb. Use the crate nmdb."
+
+[lib]
+proc-macro = true
+# The examples are in the crate `nmdb`.
+doctest = false
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = "2"

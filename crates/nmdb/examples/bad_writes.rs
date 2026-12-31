@@ -4,7 +4,8 @@
 
 use std::sync::OnceLock;
 
-use nmdb::{Class, Config, Database, Error, ObjectKey, Property, Transaction, Type, Value};
+use nmdb::dynamic::{Class, ObjectKey, Property, Type, Value};
+use nmdb::{Config, Database, Error, Transaction};
 
 fn open(path: &str) -> Database {
     let person = Class::new("Person")
@@ -36,21 +37,21 @@ static OTHER: OnceLock<ObjectKey> = OnceLock::new();
 fn open_other(path: &str) -> ObjectKey {
     let classes = (0..20).map(|number| Class::new(format!("Other{number}")).property(Property::new("a", Type::Int)));
     let mut database = classes.fold(Config::new(path), Config::class).open().unwrap();
-    database.write(|transaction| Ok::<_, Error>(transaction.create("Other19")?.key())).unwrap()
+    database.write(|transaction| Ok::<_, Error>(transaction.dynamic_mut().create("Other19")?.key())).unwrap()
 }
 
 type Mistake = (&'static str, fn(&mut Transaction) -> Result<(), Error>);
 
 /// The person with the number 1 is there.
 const MISTAKES: &[Mistake] = &[
-    ("create in no class", |t| t.create("Nothing").map(drop)),
-    ("create without the primary key", |t| t.create("Person").map(drop)),
-    ("create an embedded object alone", |t| t.create("Place").map(drop)),
-    ("create with a primary key that the class has not", |t| t.create_with_key("Note", 1).map(drop)),
-    ("create with a primary key of another type", |t| t.create_with_key("Person", "one").map(drop)),
-    ("create with null as the primary key", |t| t.create_with_key("Person", Value::Null).map(drop)),
-    ("create the same object again", |t| t.create_with_key("Person", 1).map(drop)),
-    ("find in a class without a primary key", |t| t.find("Note", 1).map(drop)),
+    ("create in no class", |t| t.dynamic_mut().create("Nothing").map(drop)),
+    ("create without the primary key", |t| t.dynamic_mut().create("Person").map(drop)),
+    ("create an embedded object alone", |t| t.dynamic_mut().create("Place").map(drop)),
+    ("create with a primary key that the class has not", |t| t.dynamic_mut().create_with_key("Note", 1).map(drop)),
+    ("create with a primary key of another type", |t| t.dynamic_mut().create_with_key("Person", "one").map(drop)),
+    ("create with null as the primary key", |t| t.dynamic_mut().create_with_key("Person", Value::Null).map(drop)),
+    ("create the same object again", |t| t.dynamic_mut().create_with_key("Person", 1).map(drop)),
+    ("find in a class without a primary key", |t| t.dynamic().find("Note", 1).map(drop)),
     ("set no property", |t| person(t)?.set("nothing", 1).map(drop)),
     ("set a text to a number", |t| person(t)?.set("name", 1).map(drop)),
     ("set a text to null", |t| person(t)?.set("name", Value::Null).map(drop)),
@@ -64,12 +65,12 @@ const MISTAKES: &[Mistake] = &[
     ("set a list", |t| person(t)?.set("scores", 2).map(drop)),
     ("set a link to a number", |t| person(t)?.set("best", 2).map(drop)),
     ("set a link to an object of another class", |t| {
-        let note = t.create("Note")?.key();
+        let note = t.dynamic_mut().create("Note")?.key();
         person(t)?.set("best", note).map(drop)
     }),
     ("set a link to an object that is gone", |t| {
-        let gone = t.create_with_key("Person", 2)?.key();
-        t.delete(gone)?;
+        let gone = t.dynamic_mut().create_with_key("Person", 2)?.key();
+        t.dynamic_mut().delete(gone)?;
         person(t)?.set("any", gone).map(drop)
     }),
     ("set an embedded object to a link", |t| {
@@ -98,18 +99,18 @@ const MISTAKES: &[Mistake] = &[
     ("insert bytes that are too long in a list", |t| person(t)?.list("notes")?.push(&vec![0; 1 << 24][..])),
     ("insert with a key that has a dot", |t| person(t)?.dictionary("words")?.insert("a.b", "c").map(drop)),
     ("insert with a key that starts with a dollar", |t| person(t)?.dictionary("words")?.insert("$a", "c").map(drop)),
-    ("get an object of a class that the file has not", |t| t.get(key_of_other_file()).map(drop)),
-    ("delete an object of a class that the file has not", |t| t.delete(key_of_other_file()).map(drop)),
+    ("get an object of a class that the file has not", |t| t.dynamic().get(key_of_other_file()).map(drop)),
+    ("delete an object of a class that the file has not", |t| t.dynamic_mut().delete(key_of_other_file()).map(drop)),
     ("set a link to a class that the file has not", |t| person(t)?.set("any", key_of_other_file()).map(drop)),
     ("insert a link to a class that the file has not", |t| person(t)?.list("notes")?.push(key_of_other_file())),
-    ("get the object behind the end", |t| t.all("Person")?.get(5).map(drop)),
-    ("get the sum of texts", |t| t.all("Person")?.sum::<i64>("name").map(drop)),
-    ("get the largest of links", |t| t.all("Person")?.max::<i64>("best").map(drop)),
-    ("get the average of no property", |t| t.all("Person")?.average::<f64>("nothing").map(drop)),
+    ("get the object behind the end", |t| t.dynamic().all("Person")?.get(5).map(drop)),
+    ("get the sum of texts", |t| t.dynamic().all("Person")?.sum::<i64>("name").map(drop)),
+    ("get the largest of links", |t| t.dynamic().all("Person")?.max::<i64>("best").map(drop)),
+    ("get the average of no property", |t| t.dynamic().all("Person")?.average::<f64>("nothing").map(drop)),
 ];
 
-fn person<'t>(transaction: &'t mut Transaction) -> Result<nmdb::ObjectMut<'t>, Error> {
-    transaction.find_or_create("Person", 1).map(|(person, _)| person)
+fn person<'t>(transaction: &'t mut Transaction) -> Result<nmdb::dynamic::ObjectMut<'t>, Error> {
+    transaction.dynamic_mut().find_or_create("Person", 1).map(|(person, _)| person)
 }
 
 fn main() {
@@ -134,5 +135,5 @@ fn main() {
         }
     }
     assert_eq!(wrong, 0);
-    assert_eq!(database.all("Person").unwrap().len(), Ok(1));
+    assert_eq!(database.dynamic().all("Person").unwrap().len(), Ok(1));
 }

@@ -2,7 +2,8 @@
 //!
 //! `tests/abort.rs` runs this built with `panic = "abort"`: there, an error that unwinds ends the program.
 
-use nmdb::{Class, Config, Database, Error, Property, Type, Value};
+use nmdb::dynamic::{Class, Property, Type, Value};
+use nmdb::{Config, Database, Error};
 
 /// Queries with a mistake, and a part of the message.
 const QUERIES: &[(&str, &str)] = &[
@@ -63,7 +64,7 @@ fn main() {
     for (query, part) in QUERIES {
         // The last line says which query ended the program.
         println!("{query}");
-        match database.query("Person", query, &[Value::Int(1)]) {
+        match database.dynamic().query("Person", query, &[Value::Int(1)]) {
             Err(error) if error.to_string().contains(part) => println!("    {:?}: {error}", error.kind()),
             Err(error) => {
                 println!("    WRONG, no '{part}' in: {error}");
