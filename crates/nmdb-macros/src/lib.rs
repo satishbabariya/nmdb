@@ -136,6 +136,13 @@ fn model(input: &DeriveInput) -> Result<TokenStream> {
     }
     let properties = fields.named.iter().map(Property::new).collect::<Result<Vec<_>>>()?;
     for (index, property) in properties.iter().enumerate() {
+        let field = property.ident.to_string();
+        if matches!(field.as_str(), "load" | "dynamic" | "dynamic_mut") || (field == "key" && !is_embedded) {
+            return Err(Error::new(
+                property.ident.span(),
+                format!("objects have a function `{field}`. Give the field another name, and #[name = \"{field}\"] for the file"),
+            ));
+        }
         if property.name.len() > 63 {
             return Err(Error::new(
                 property.ident.span(),
@@ -323,7 +330,7 @@ fn model(input: &DeriveInput) -> Result<TokenStream> {
 
             /// Copies the object out of the database.
             pub fn load(&self) -> #nmdb::Result<#ident> {
-                <#ident as #nmdb::Model>::load(self.clone())
+                <#ident as #nmdb::Model>::load(::core::clone::Clone::clone(self))
             }
 
             /// The object, for functions that take names.

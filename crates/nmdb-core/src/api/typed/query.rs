@@ -75,7 +75,7 @@ impl Transaction<'_> {
     ) -> Result<usize> {
         let condition = condition(T::fields("")).into();
         let (mut text, mut arguments) = (String::new(), Vec::new());
-        condition.write(&mut text, &mut arguments);
+        condition.write(&mut text, &mut arguments)?;
         self.dynamic_mut().delete_where(T::CLASS, &text, &arguments)
     }
 
@@ -128,7 +128,7 @@ impl<'a, T: Entity> Query<'a, T> {
     pub fn run(self) -> Result<Results<'a, T>> {
         let (mut text, mut arguments) = (String::new(), Vec::new());
         match &self.condition {
-            Some(condition) => condition.write(&mut text, &mut arguments),
+            Some(condition) => condition.write(&mut text, &mut arguments)?,
             None => text.push_str("TRUEPREDICATE"),
         }
         if let Some(order) = &self.order {

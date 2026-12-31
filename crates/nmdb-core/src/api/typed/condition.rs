@@ -147,6 +147,8 @@ enum Node {
         variable: String,
         condition: Box<Node>,
     },
+    /// As `Any`, but the condition also has fields of another object, which the language of queries cannot do.
+    OtherObject,
 }
 
 impl Condition {
@@ -157,13 +159,13 @@ impl Condition {
     }
 
     /// Adds the text and its arguments.
-    pub(super) fn write<'c>(&'c self, text: &mut String, arguments: &mut Vec<Value<'c>>) {
-        self.0.write(text, arguments);
+    pub(super) fn write<'c>(&'c self, text: &mut String, arguments: &mut Vec<Value<'c>>) -> Result<()> {
+        self.0.write(text, arguments)
     }
 }
 
 impl Node {
-    fn write<'c>(&'c self, text: &mut String, arguments: &mut Vec<Value<'c>>) {
+    fn write<'c>(&'c self, text: &mut String, arguments: &mut Vec<Value<'c>>) -> Result<()> {
         match self {
             Node::Compare { path, operator, value } => {
                 path.write(text, arguments);
@@ -176,18 +178,38 @@ impl Node {
                 text.push(')');
                 arguments.extend(values.iter().map(Argument::value));
             }
-            Node::And(both) => write_both(both, " AND ", text, arguments),
-            Node::Or(both) => write_both(both, " OR ", text, arguments),
+            Node::And(both) => write_both(both, " AND ", text, arguments)?,
+            Node::Or(both) => write_both(both, " OR ", text, arguments)?,
             Node::Not(condition) => {
                 text.push_str("NOT (");
-                condition.write(text, arguments);
+                condition.write(text, arguments)?;
                 text.push(')');
             }
             Node::Any { path, variable, condition } => {
                 write_text(text, format_args!("SUBQUERY({path}, {variable}, "));
-                condition.write(text, arguments);
+                condition.write(text, arguments)?;
                 text.push_str(").@count > 0");
             }
+            Node::OtherObject => {
+                let message = "a condition in any_is or any_part can only have fields of the object that it gets";
+                return Err(Error::new(code::InvalidQuery, message.to_owned()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether all fields in the condition start at `root`.
+    fn is_about(&self, root: &str) -> bool {
+        let starts_at_root = |path: &str| path.strip_prefix("ANY ").unwrap_or(path).starts_with(root);
+        match self {
+            Node::Compare { path, .. } => starts_at_root(&path.text),
+            Node::And(both) | Node::Or(both) => both.iter().all(|node| node.is_about(root)),
+            Node::Not(condition) => condition.is_about(root),
+            // The condition of this one was checked when it was made.
+            Node::Any { path, .. } => starts_at_root(path),
+            // The program knows what it writes there.
+            Node::Raw(..) => true,
+            Node::OtherObject => false,
         }
     }
 }
@@ -196,12 +218,18 @@ fn write_text(text: &mut String, arguments: core::fmt::Arguments) {
     text.write_fmt(arguments).expect("a String takes every text");
 }
 
-fn write_both<'c>(both: &'c [Node; 2], operator: &str, text: &mut String, arguments: &mut Vec<Value<'c>>) {
+fn write_both<'c>(
+    both: &'c [Node; 2],
+    operator: &str,
+    text: &mut String,
+    arguments: &mut Vec<Value<'c>>,
+) -> Result<()> {
     text.push('(');
-    both[0].write(text, arguments);
+    both[0].write(text, arguments)?;
     text.push_str(operator);
-    both[1].write(text, arguments);
+    both[1].write(text, arguments)?;
     text.push(')');
+    Ok(())
 }
 
 /// Adds the text of a query whose arguments come after `count` others.
@@ -460,7 +488,11 @@ fn any_object<T: Model, C: Into<Condition>>(path: String, condition: impl FnOnce
     // A condition in this one has another variable.
     let depth = path.strip_prefix("$x").and_then(|rest| rest.split('.').next()?.parse().ok()).unwrap_or(0);
     let variable = format!("$x{}", depth + 1);
-    let condition = Box::new(condition(T::fields(&dot(&variable))).into().0);
+    let root = dot(&variable);
+    let condition = Box::new(condition(T::fields(&root)).into().0);
+    if !condition.is_about(&root) {
+        return Condition(Node::OtherObject);
+    }
     Condition(Node::Any { path, variable, condition })
 }
 
@@ -473,7 +505,7 @@ macro_rules! collection_columns {
         }
 
         impl<T: Entity> Column<$type<Key<T>>> {
-            /// One of the objects has the condition.
+            /// One of the objects has the condition, which can only have fields of that object. The query fails otherwise.
             pub fn any_is<C: Into<Condition>>(&self, condition: impl FnOnce(T::Fields) -> C) -> Condition {
                 any_object::<T, C>(self.path.text.clone(), condition)
             }
@@ -490,7 +522,7 @@ macro_rules! collection_columns {
 collection_columns!(Vec, BTreeSet + Ord);
 
 impl<T: Embedded> Column<Vec<T>> {
-    /// One of the parts has the condition.
+    /// One of the parts has the condition, which can only have fields of that part. The query fails otherwise.
     pub fn any_part<C: Into<Condition>>(&self, condition: impl FnOnce(T::Fields) -> C) -> Condition {
         any_object::<T, C>(self.path.text.clone(), condition)
     }

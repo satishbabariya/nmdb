@@ -563,3 +563,35 @@ fn deleted_objects_in_collections() -> Result<()> {
     assert_eq!(team.substitutes, [("lead".into(), None), ("test".into(), Some(bob))].into());
     Ok(())
 }
+
+#[derive(Model)]
+struct Folder {
+    name: String,
+    // A function that all objects have through a trait.
+    clone: bool,
+    parents: Vec<Key<Folder>>,
+    friends: Vec<Key<Folder>>,
+}
+
+#[test]
+fn conditions_in_conditions() -> Result<()> {
+    let directory = Directory::new("nested");
+    let mut database = directory.config().model::<Folder>().open()?;
+    database.write(|tx| {
+        let folder = |name: &str, parents, friends| Folder { name: name.into(), clone: false, parents, friends };
+        let a = tx.insert(&folder("a", vec![], vec![]))?;
+        let b = tx.insert(&folder("b", vec![a], vec![]))?;
+        tx.insert(&folder("c", vec![a], vec![b])).map(drop)
+    })?;
+    let names = |condition: fn(FolderFields) -> Condition| -> Result<String> {
+        database.query::<Folder>().filter(condition).run()?.iter().map(|folder| Ok(folder?.load()?.name)).collect()
+    };
+    assert_eq!(names(|f| f.parents.any_is(|p| p.name.eq("a")) & f.friends.any_is(|p| p.name.eq("b")))?, "c");
+    assert_eq!(names(|f| f.friends.any_is(|friend| friend.parents.any_is(|p| p.name.eq("a"))))?, "c");
+    // The language of queries cannot do these.
+    let fails = |condition| assert_eq!(names(condition).err().map(|error| error.kind()), Some(ErrorKind::Query));
+    fails(|f| f.parents.any_is(|p| p.name.eq("a") & f.name.eq("b")));
+    fails(|f| f.parents.any_is(|p| p.name.eq("a") & !f.friends.any_is(|p| p.name.eq("b"))));
+    fails(|f| f.friends.any_is(|friend| friend.parents.any_is(|p| p.name.eq("a") | friend.name.eq("b"))));
+    Ok(())
+}
