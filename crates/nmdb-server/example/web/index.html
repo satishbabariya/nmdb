@@ -38,7 +38,7 @@
     const box = Object.assign(document.createElement("input"), { type: "checkbox", checked: item.isDone });
     box.onchange = async () => {
       box.disabled = true;
-      if (!(await write({ update: "Item", value: { id: item.id, isDone: box.checked } }))) box.checked = item.isDone;
+      if (!(await write({ update: "Item", value: { id: item.id, isDone: box.checked } }))) box.checked = !box.checked;
       box.disabled = false;
     };
     const name = Object.assign(document.createElement("span"), { textContent: item.name, className: item.isDone ? "done" : "" });

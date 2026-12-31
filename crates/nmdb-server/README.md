@@ -162,8 +162,8 @@ If the page is on another address than the server, `--allow-origin https://app.e
 - The server has no encryption of its own, and answers only this computer if you do not give another `--address`. Put a proxy with TLS in front, such as
   Caddy or nginx. That one also has to limit how many requests a client sends, and how slowly.
 - A user with a token can ask for something that takes long, such as a condition that follows many links. One database has at most four reads at the same
-  time, so the others go on, but nothing stops a query. An answer, and all live answers of a database together, have at most about 64 MB, so many
-  users at once can still need more memory than there is.
+  time, so the others go on, but nothing stops a query. An answer, and all live answers of a database together, have at most about 64 MB. An older
+  answer that is still on its way to a slow client is not counted there, so many users at once can still need more memory than there is.
 - An open database needs three open files and two threads. It is closed when nobody used it for a minute. Allow enough files, such as with
   `ulimit -n 20000`.
 - To make a backup, stop the server and copy the folder.
