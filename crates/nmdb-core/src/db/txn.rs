@@ -5,7 +5,7 @@ use core::mem::ManuallyDrop;
 use super::options::durability;
 use super::*;
 use crate::error::Error;
-use crate::file::sync_data;
+use crate::file::sync_header;
 use crate::group::HistoryVersion;
 use crate::group_writer::committer::GroupCommitter;
 use crate::group_writer::GroupWriter;
@@ -327,7 +327,7 @@ pub unsafe fn db_low_level_commit(
         if durability == durability::FULL && !is_own {
             // The last writer may have ended between the change of the header and its sync. The version that the disk
             // still has as the current one must not be overwritten.
-            sync_data(this.alloc.file())?;
+            sync_header(this.alloc.file())?;
         }
         if let Some(top_ref) = has_file.then(|| top_ref_before_unfinished_commit(this)).transpose()?.flatten() {
             let mut out = GroupCommitter::new(transaction, durability, monitor); // Throws
