@@ -1,5 +1,7 @@
 //! Many processes with one database, some of which are killed at any moment.
 
+use std::fs::OpenOptions;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -39,23 +41,18 @@ fn write_until_killed() {
     let Ok(argument) = std::env::var(PATH) else { return };
     let (what, path) = argument.split_once('=').unwrap();
     let (id, key) = (what[1..].parse::<i64>().unwrap(), what.starts_with('e').then_some([7; 64]));
-    let work = || -> Result<()> {
-        let mut database = config(path.as_ref(), key).open()?;
-        for number in 0.. {
-            database.write(|tx| {
-                tx.find_or_create("Writer", id)?.0.add("written", 1)?;
-                let text = "entry ".repeat(1 + number % 50);
-                tx.create("Entry")?.set("writer", id)?.set("text", &*text).map(drop)
-            })?;
-            if number % 16 == 0 {
-                check(&database)?;
-            }
+    let mut database = config(path.as_ref(), key).open().unwrap();
+    for number in 0.. {
+        let written = database.write(|tx| {
+            tx.find_or_create("Writer", id)?.0.add("written", 1)?;
+            let text = "entry ".repeat(1 + number % 50);
+            tx.create("Entry")?.set("writer", id)?.set("text", &*text).map(drop)
+        });
+        // No writer must open the file again because another one was killed.
+        written.unwrap();
+        if number % 16 == 0 {
+            check(&database).unwrap();
         }
-        Ok(())
-    };
-    // If another process is killed at the end of a commit, everyone has to open the file again.
-    while let Err(error) = work() {
-        assert!(error.to_string().contains("session restart required"), "{error}");
     }
 }
 
@@ -122,4 +119,36 @@ fn killed_writers() -> Result<()> {
 #[test]
 fn killed_writers_of_an_encrypted_file() -> Result<()> {
     kill_writers("encrypted", true)
+}
+
+/// A process that was killed in the last part of a commit left the lock file like this: the byte at 3 says that the list of versions
+/// was changing, and the number of the latest version, at 16, is still the old one.
+#[test]
+fn the_next_writer_completes_the_commit_of_a_dead_one() -> Result<()> {
+    let directory: PathBuf = std::env::temp_dir().join(format!("nmdb-processes-{}-dead", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("test.nmdb");
+    let mut database = config(&path, None).open()?;
+    for written in 1..10 {
+        let mut lock_file = OpenOptions::new().read(true).write(true).open(directory.join("test.nmdb.lock")).unwrap();
+        let mut latest = [0; 8];
+        lock_file.seek(SeekFrom::Start(16)).unwrap();
+        lock_file.read_exact(&mut latest).unwrap();
+        lock_file.seek(SeekFrom::Start(16)).unwrap();
+        lock_file.write_all(&(u64::from_ne_bytes(latest) - 1).to_ne_bytes()).unwrap();
+        lock_file.seek(SeekFrom::Start(3)).unwrap();
+        lock_file.write_all(&[1]).unwrap();
+
+        database.write(|tx| {
+            tx.find_or_create("Writer", 0)?.0.add("written", 1)?;
+            tx.create("Entry")?.set("writer", 0)?.set("text", "").map(drop)
+        })?;
+        assert_eq!(check(&database)?, written);
+        lock_file.seek(SeekFrom::Start(3)).unwrap();
+        lock_file.read_exact(&mut latest[..1]).unwrap();
+        assert_eq!(latest[0], 0);
+    }
+    drop(database);
+    std::fs::remove_dir_all(&directory).unwrap();
+    Ok(())
 }
