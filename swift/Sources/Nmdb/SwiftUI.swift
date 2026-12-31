@@ -66,6 +66,10 @@ private final class LiveState<Value: Sendable>: ObservableObject {
     /// Reads the answer at once, so the first picture of the view has it, and follows its changes.
     func follow(_ source: LiveSource<Value>, _ database: Database?) {
         guard let database else {
+            followed = nil
+            watch = nil
+            generation += 1
+            value = nil
             error = DatabaseError(.notAllowed, "The view has no database. One above it needs .database(…)")
             return
         }
@@ -73,6 +77,8 @@ private final class LiveState<Value: Sendable>: ObservableObject {
         followed = (source.key, ObjectIdentifier(database))
         generation += 1
         let generation = generation
+        // If the new query fails, the view must not have the objects of the old one.
+        value = nil
         set(Result { try source.now(database) })
         watch = source.watch(database) { [weak self] answer in
             DispatchQueue.main.async {

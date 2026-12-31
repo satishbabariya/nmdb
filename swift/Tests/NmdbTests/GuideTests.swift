@@ -64,9 +64,8 @@ final class GuideTests: XCTestCase {
         let pinned = try database.fetch(Note.filter { $0.isPinned && $0.folder.linked.name == "Work" }.limit(10))
         XCTAssertEqual(pinned.map(\.title), ["Milk"])
         XCTAssertEqual(try database.count(Note.all), 1)
-        for try await pinned in database.live(Note.filter { $0.isPinned }) {
-            XCTAssertEqual(pinned.map(\.title), ["Milk"])
-            break
-        }
+        var live = database.live(Note.filter { $0.isPinned }).makeAsyncIterator()
+        let first = try await live.next()
+        XCTAssertEqual(first?.map(\.title), ["Milk"])
     }
 }

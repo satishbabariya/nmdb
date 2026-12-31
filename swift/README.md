@@ -76,7 +76,7 @@ for try await pinned in database.live(Note.filter { $0.isPinned }) { … }    //
 - An enum with a raw value: `enum Color: String, DatabaseValue { case red, blue }`
 - `LinkTo<Folder>?`, a link to another object. It has the `id` of the object, and is `nil` if the object is deleted.
 - A struct with `@Part`, which is optional. It is deleted with the object that has it.
-- An `Array`, a `Set`, or a `Dictionary` with texts as keys, of these
+- An `Array` or a `Dictionary` with texts as keys, of these, or a `Set`, but not of parts. Links and parts in it are not optional.
 
 `id` is the primary key: an `Int`, a `String` or a `UUID`. `@Index` makes queries for equal values fast, and `@FullText` finds words.
 

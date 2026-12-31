@@ -22,7 +22,7 @@ val database = Database.open(File(context.filesDir, "notes.nmdb"), NoteModel)
 @Composable
 fun Notes(database: Database) {
     val query = NoteModel.filter { !(tags contains "done") }.sorted { created.descending }
-    val notes by remember(query) { database.live(query) }.collectAsState(emptyList())
+    val notes by remember(database, query) { database.live(query) }.collectAsState(emptyList())
     val scope = rememberCoroutineScope()
 
     LazyColumn {
@@ -67,7 +67,7 @@ val count = database.count(NoteModel.all)
   or `null` too
 - `Link<Folder>?`, a link to another object. It has the key of the object, and is `null` if the object is deleted.
 - A data class with `@Part`, or `null`. It is deleted with the object that has it.
-- A `List`, a `Set` or a `Map<String, …>` of these
+- A `List` or a `Map<String, …>` of these, or a `Set`, but not of parts. The collection cannot be `null`, and neither can links and parts in it.
 
 `@Key` is the primary key: a `Long`, an `Int`, a `Short`, a `String` or a `UUID`. `@Index` makes queries for equal values fast, and `@FullText`
 finds words.

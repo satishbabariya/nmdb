@@ -10,7 +10,7 @@ use std::task::Wake;
 use std::thread::{self, Thread};
 use std::time::Duration;
 
-use nmdb::{Changes, Database, Watch};
+use nmdb::{Changes, Database, ErrorKind, Watch};
 
 use crate::request;
 use crate::store::Shared;
@@ -28,6 +28,8 @@ struct Live {
     request: Vec<u8>,
     deliver: Deliver,
     watch: Watch<Changes>,
+    /// The watch does not see all changes that the answer can have.
+    is_blind: bool,
     answer: Vec<u8>,
 }
 
@@ -38,9 +40,9 @@ impl Live {
             Ok((request::watch(database, &shared.classes, &request)?, request::read(database, &shared.classes, &request)?))
         };
         match first() {
-            Ok((watch, answer)) => {
+            Ok(((watch, is_blind), answer)) => {
                 deliver(Ok(&answer));
-                Some(Live { request, deliver, watch, answer })
+                Some(Live { request, deliver, watch, is_blind, answer })
             }
             Err(error) => {
                 deliver(Err(&error));
@@ -52,7 +54,7 @@ impl Live {
     /// Delivers the answer if it is another one now.
     fn update(&mut self, database: &Database, shared: &Shared) {
         // The first element has no changes, but the data can be newer than the first answer.
-        if self.watch.changes().is_empty() {
+        if self.watch.changes().is_empty() && !self.is_blind {
             return;
         }
         match request::read(database, &shared.classes, &self.request) {
@@ -78,15 +80,18 @@ impl Wake for Unpark {
 pub(crate) fn run(mut database: Database, shared: &Shared, orders: &Receiver<Order>) {
     let waker = Waker::from(Arc::new(Unpark(thread::current())));
     let mut context = Context::from_waker(&waker);
-    let mut lives = BTreeMap::new();
+    let mut lives: BTreeMap<u64, Live> = BTreeMap::new();
+    // The version of the database is newer than the published one, because there was an error between the two.
+    let mut is_late = false;
     loop {
         loop {
             match orders.try_recv() {
                 Ok(Order::Watch { id, request, deliver }) => {
                     // The program can have read a newer version than the one of this thread, and must not go back to an older one.
                     // Without memory for that, the first answer is of the older version, and the next one follows.
-                    if shared.publish(&mut database).is_ok() {
-                        lives.values_mut().for_each(|live: &mut Live| live.update(&database, shared));
+                    is_late = shared.publish(&mut database).is_err();
+                    if !is_late {
+                        lives.values_mut().for_each(|live| live.update(&database, shared));
                     }
                     if let Some(live) = Live::start(&database, shared, request, deliver) {
                         lives.insert(id, live);
@@ -94,17 +99,23 @@ pub(crate) fn run(mut database: Database, shared: &Shared, orders: &Receiver<Ord
                 }
                 Ok(Order::Forget(id)) => drop(lives.remove(&id)),
                 Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Disconnected) => {
+                    let closed = Error::new(ErrorKind::NotAllowed, "The database is closed");
+                    lives.values_mut().for_each(|live| (live.deliver)(Err(&closed)));
+                    return;
+                }
             }
         }
         let changed = pin!(database.changed()).poll(&mut context);
         let result = match changed {
+            Poll::Pending if is_late => shared.publish(&mut database),
             Poll::Pending => {
                 thread::park();
                 continue;
             }
             Poll::Ready(result) => result.map_err(Error::from).and_then(|()| shared.publish(&mut database)),
         };
+        is_late = result.is_err();
         match result {
             Ok(()) => lives.values_mut().for_each(|live| live.update(&database, shared)),
             // Such as when there is no memory left. The next try is later, or after an order.

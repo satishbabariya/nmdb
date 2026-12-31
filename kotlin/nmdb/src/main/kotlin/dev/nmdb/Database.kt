@@ -157,7 +157,7 @@ public class Database private constructor(classes: Classes, private val number: 
             val transaction = Transaction(classes, writer)
             result = runCatching { transaction.body() }
             transaction.end()
-            result!!.isSuccess
+            result.isSuccess
         }
         // What the body threw comes first: the answer is only that it did not finish.
         val value = result?.getOrThrow()
@@ -170,7 +170,7 @@ public class Database private constructor(classes: Classes, private val number: 
      * The objects that a query finds, and again each time that they change, by this program or another one. In Compose, a screen follows them with
      *
      * ```
-     * val notes by remember(query) { database.live(query) }.collectAsState(emptyList())
+     * val notes by remember(database, query) { database.live(query) }.collectAsState(emptyList())
      * ```
      *
      * If the changes come faster than they are collected, only the newest objects count.
@@ -189,7 +189,7 @@ public class Database private constructor(classes: Classes, private val number: 
         awaitClose { Native.forget(number, watch) }
     }.buffer(Channel.CONFLATED).map { read(it) }.flowOn(Dispatchers.Default)
 
-    /** Closes the file. The functions of the database throw after this, and its flows get nothing more. */
+    /** Closes the file. The functions of the database throw after this, and so do its flows. */
     override fun close(): Unit = Native.close(number)
 
     public companion object {

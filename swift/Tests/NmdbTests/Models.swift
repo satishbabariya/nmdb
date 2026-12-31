@@ -78,3 +78,20 @@ struct PersonAfter: Equatable {
     @OldName("name") var fullName: String
     var age: Int
 }
+
+enum State: Int, DatabaseValue {
+    case off, on
+}
+
+/// A struct that other modules see, with a property that they do not.
+@Model("A \"name\" \\ with $signs")
+public struct Odd {
+    public var `id`: Int
+    var state: State = State.off
+    private var secret = 0
+
+    init(id: Int, state: State) {
+        self.id = id
+        self.state = state
+    }
+}

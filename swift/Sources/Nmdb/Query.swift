@@ -46,7 +46,7 @@ public struct Query<Model: DatabaseModel>: Hashable, Sendable {
             // An order needs a condition before it.
             fragment = (condition == nil ? Fragment("TRUEPREDICATE") : fragment) + " SORT(" + order.fragment + ")"
         }
-        fragment.write(to: &output)
+        try fragment.write(to: &output)
         output.add(number: skipped)
         output.add(number: limit)
     }

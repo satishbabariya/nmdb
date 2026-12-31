@@ -380,7 +380,60 @@ fn live_answers_follow_the_changes() {
     // The function is gone when the thread has the order.
     assert!(found.recv_timeout(SOON).is_err_and(|error| error == std::sync::mpsc::RecvTimeoutError::Disconnected));
     drop(store);
+    assert_eq!(one.recv_timeout(SOON).unwrap().unwrap_err().kind, ErrorKind::NotAllowed);
     assert!(one.recv_timeout(SOON).is_err());
+}
+
+/// The watch of the engine does not look into the parts of parts of parts of parts.
+#[test]
+fn live_answers_have_the_changes_of_all_parts() {
+    let directory = Directory::new("parts");
+    let number: Field = ("number", "", tag::INT, 0, 0, "");
+    let names = ["A", "B", "C", "D"];
+    let mut classes = vec![("Root", false, vec![("id", "", tag::INT, flag::KEY, 0, ""), ("parts", "", kind::PART, 0, collection::LIST, "A")])];
+    for (index, name) in names.iter().enumerate() {
+        let part = names.get(index + 1).map(|next| ("parts", "", kind::PART, 0, collection::LIST, *next));
+        classes.push((name, true, part.into_iter().chain([number]).collect()));
+    }
+    let classes: Vec<_> = classes.iter().map(|(name, is_part, fields)| (*name, *is_part, &fields[..])).collect();
+    let store = Store::open(&settings(&directory.file(), 0, &classes)).unwrap();
+    let root = |number: i64| {
+        let mut m = Message(vec![command::PUT, 0, 0]);
+        m.value(Value::Int(1)).unwrap();
+        for _ in names {
+            m.u8(tag::LIST);
+            m.0.extend_from_slice(&1u32.to_le_bytes());
+            m.u8(tag::PART);
+        }
+        // The innermost part ends first.
+        for number in [number, 0, 0, 0] {
+            m.value(Value::Int(number)).unwrap();
+        }
+        m.0
+    };
+    let (_, live) = watch(&store, &query(request::ROWS, 0, "", &[], 0, u32::MAX));
+    let next = || live.recv_timeout(SOON).unwrap().unwrap();
+    next();
+    for number in 1..4 {
+        write(&store, &[root(number)]).unwrap();
+        assert_eq!(next()[4..], root(number)[3..]);
+    }
+}
+
+/// The inner write would wait for the outer one, which waits for it.
+#[test]
+fn a_write_in_a_write_to_the_same_file_is_an_error() {
+    let directory = Directory::new("nested");
+    let (store, same) = (open(&directory.file()), open(&directory.0.join(".").join("notes.nmdb")));
+    let other = open(&directory.0.join("other.nmdb"));
+    store
+        .write(|_| {
+            for store in [&store, &same] {
+                assert_eq!(write(store, &[]).unwrap_err().kind, ErrorKind::NotAllowed);
+            }
+            write(&other, &[put(command::PUT, &note(1))])
+        })
+        .unwrap();
 }
 
 /// The first answer has all that the program has written before.

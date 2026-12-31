@@ -105,7 +105,8 @@ pub unsafe extern "C" fn nmdb_write(
 
 /// # Safety
 ///
-/// `writer` must be a transaction that [`nmdb_write`] gave to the caller, which has not returned yet. `request` must have `len` bytes. `out` must be
+/// `writer` must be a transaction that [`nmdb_write`] gave to the caller, which has not returned yet, and the call must be in the same
+/// thread. `request` must have `len` bytes. `out` must be
 /// valid for a write.
 #[no_mangle]
 pub unsafe extern "C" fn nmdb_writer_read(writer: *const Writer<'static, 'static>, request: *const u8, len: usize, out: *mut Bytes) -> bool {

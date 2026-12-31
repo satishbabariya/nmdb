@@ -26,7 +26,7 @@ typedef struct nmdb_writer nmdb_writer;
 
 bool nmdb_open(const uint8_t *settings, size_t len, uint64_t *database, nmdb_bytes *answer);
 
-/// Waits until the file is closed.
+/// Waits until the file is closed. If another thread reads or writes now, that goes on, and the file is closed after it.
 void nmdb_close(uint64_t database);
 
 /// Any thread can call it.

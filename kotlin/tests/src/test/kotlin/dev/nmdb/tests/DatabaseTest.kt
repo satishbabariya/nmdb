@@ -129,6 +129,9 @@ class DatabaseTest {
         assertEquals(listOf(2, 3, 4), ids { tags.count eq 0 })
         assertEquals(listOf(2), ids { counts["x"] greater 8 })
         assertEquals(listOf(1, 3, 4), ids { counts["x"] eq null })
+        assertEquals(listOf(1, 3, 4), ids { counts["x"] notEq 9 })
+        assertEquals(listOf(1, 2, 3, 4), ids { counts["x"] oneOf listOf(null, 9) })
+        assertEquals(Kind.TOO_LARGE, failure { ids { size oneOf (0..65535).toList() } })
         assertEquals(listOf(2), ids { counts containsKey "x" })
         assertEquals(listOf(4), ids { place.part.height less 0.0 })
         assertEquals(listOf(1, 2, 3), ids { place.isMissing })
@@ -214,9 +217,23 @@ class DatabaseTest {
                 listOf(pinned, count, one).forEach { it.cancel() }
 
                 // A flow ends with its error.
-                val wrong = NoteModel.filter { any eq "x" }
-                assertEquals(emptyList(), database.live(wrong).first())
+                val wrong = database.live(NoteModel.filter { title hasWords "milk" })
+                assertFailsWith<DatabaseException> { wrong.first() }
+                val open = async { runCatching { database.live(NoteModel.all).collect {} } }
+                database.live(NoteModel.all).first()
+                database.close()
+                assertEquals(Kind.NOT_ALLOWED, (open.await().exceptionOrNull() as DatabaseException).kind)
             }
+        }
+    }
+
+    @Test
+    fun namesCanBeWordsOfKotlin() {
+        val file = directory.root.resolve("odd.nmdb")
+        Database.open(file, dev.nmdb.tests.`when`.OddModel).use { database ->
+            val odd = dev.nmdb.tests.`when`.Odd(1, "x", mapOf("a" to dev.nmdb.tests.`when`.Odd.State.ON))
+            database.writeBlocking { put(odd) }
+            assertEquals(odd, database.find(dev.nmdb.tests.`when`.OddModel, 1))
         }
     }
 

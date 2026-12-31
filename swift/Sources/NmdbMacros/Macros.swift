@@ -84,6 +84,8 @@ private struct Field {
     let written: String
     let type: String
     let flags: String
+    /// Who can see the property, with a space after it, or empty. Its type can be one that others do not see.
+    let access: String
 
     var name: String { written.filter { $0 != "`" } }
 }
@@ -125,16 +127,16 @@ private struct Structure {
         [
             """
             \(raw: access)struct Columns {
-                \(raw: lines { "\(access)let \($0.written): Nmdb.Column<\($0.type)>" })
+                \(raw: lines { "\($0.access)let \($0.written): Nmdb.Column<\($0.type)>" })
                 init(at place: Nmdb.Place) {
-                    \(raw: lines { "self.\($0.written) = Nmdb.Column(place, \"\($0.name)\")" })
+                    \(raw: lines { "self.\($0.written) = Nmdb.Column(place, \(literal($0.name)))" })
                 }
             }
             """,
             """
             \(raw: access)static var databaseProperties: [Nmdb.Property] {
                 [
-                    \(raw: lines { "Nmdb.Property(\"\($0.name)\", (\($0.type)).self\($0.flags))," })
+                    \(raw: lines { "Nmdb.Property(\(literal($0.name)), (\($0.type)).self\($0.flags))," })
                 ]
             }
             """,
@@ -149,7 +151,7 @@ private struct Structure {
                     Columns(at: place)
                 }
                 \(raw: access)static var databaseName: String {
-                    "\(raw: nameInFile)"
+                    \(raw: literal(nameInFile))
                 }
                 \(raw: access)init(\(raw: isPart ? "properties" : "from") input: inout Nmdb.Input) throws {
                     \(raw: lines { "self.\($0.written) = try input.next()" })
@@ -167,6 +169,10 @@ private func storedProperties(_ declaration: DeclSyntax, isPart: Bool) throws ->
     guard let variable = declaration.as(VariableDeclSyntax.self) else { return [] }
     if variable.modifiers.contains(where: { ["static", "class", "lazy"].contains($0.name.text) }) { return [] }
 
+    let levels = ["public", "package", "internal", "fileprivate", "private"]
+    // `private(set)` is about something else.
+    let modifier = variable.modifiers.first { $0.detail == nil && levels.contains($0.name.text) }
+    let access = modifier.map { $0.name.text + " " } ?? ""
     var flags = ""
     var isIndexed = false
     for case .attribute(let attribute) in variable.attributes {
@@ -181,7 +187,7 @@ private func storedProperties(_ declaration: DeclSyntax, isPart: Bool) throws ->
             guard let name = argument(of: attribute) else {
                 throw Mistake.at(attribute, "The old name must be a text without other values in it")
             }
-            flags += ", oldName: \"\(name)\""
+            flags += ", oldName: \(literal(name))"
         default:
             break
         }
@@ -208,14 +214,19 @@ private func storedProperties(_ declaration: DeclSyntax, isPart: Bool) throws ->
         guard let type = laterType?.trimmedDescription ?? binding.initializer.flatMap({ typeOf($0.value) }) else {
             throw Mistake.at(binding, "The property needs its type, such as: var \(written): String")
         }
-        let isKey = !isPart && written == "id"
+        let isKey = !isPart && written.filter { $0 != "`" } == "id"
         if isKey && isIndexed {
             throw Mistake.at(binding, "The id is found without another index")
         }
         // The key comes first in the arguments of `Property`.
-        fields.append(Field(written: written, type: withoutBang(type), flags: (isKey ? ", isKey: true" : "") + flags))
+        fields.append(Field(written: written, type: withoutBang(type), flags: (isKey ? ", isKey: true" : "") + flags, access: access))
     }
     return fields.reversed()
+}
+
+/// The text as a literal of Swift.
+private func literal(_ text: String) -> String {
+    StringLiteralExprSyntax(content: text).description
 }
 
 /// `T!` is an optional.

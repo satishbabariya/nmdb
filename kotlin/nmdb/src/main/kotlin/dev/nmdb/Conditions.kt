@@ -21,6 +21,7 @@ internal class Fragment(val text: String, val arguments: List<ByteArray> = empty
     fun write(output: Output) {
         var next = 0
         output.text(buildString { for (c in text) if (c == ARGUMENT) append('$').append(next++) else append(c) })
+        if (arguments.size > 0xffff) throw DatabaseException(DatabaseException.Kind.TOO_LARGE, "A query has more than 65535 values")
         output.u16(arguments.size)
         for (argument in arguments) output.raw(argument)
     }
@@ -90,7 +91,11 @@ public open class Column<V> internal constructor(
         else -> compare("==", NULL)
     }
 
-    public infix fun notEq(value: V): Condition = if (value == null) isNotNull() else compare("!=", value)
+    public infix fun notEq(value: V): Condition = when {
+        value == null -> isNotNull()
+        isElement -> !compare("==", value)
+        else -> compare("!=", value)
+    }
 
     private fun isNotNull() = compare("!=", NULL)
 

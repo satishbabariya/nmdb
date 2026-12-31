@@ -240,7 +240,7 @@ extension Date: OrderedValue {
         try input.expect(Tag.timestamp)
         let seconds = try input.number(Int64.self)
         let nanoseconds = try input.number(Int32.self)
-        self.init(timeIntervalSinceReferenceDate: Double(seconds - Self.offset) + Double(nanoseconds) / 1e9)
+        self.init(timeIntervalSinceReferenceDate: Double(seconds) - Double(Self.offset) + Double(nanoseconds) / 1e9)
     }
 
     /// A date that is too far away for the database becomes the last one that it can have.
@@ -322,7 +322,8 @@ extension Optional: DatabaseField where Wrapped: DatabaseElement {
     }
 }
 
-extension Optional: DatabaseElement where Wrapped: DatabaseElement {}
+// A link or a part in a collection cannot be missing.
+extension Optional: DatabaseElement where Wrapped: DatabaseValue {}
 extension Optional: DatabaseValue where Wrapped: DatabaseValue {}
 extension Optional: TextValue where Wrapped: TextValue {}
 extension Optional: NumberValue where Wrapped: NumberValue {

@@ -75,7 +75,8 @@ extension Database {
     /// for try await pinned in database.live(Note.filter { $0.isPinned }) { … }
     /// ```
     ///
-    /// If the changes come faster than the loop, only the newest objects count. A view follows them with ``Live``.
+    /// If the changes come faster than the loop, only the newest objects count. The loop throws when the database is closed.
+    /// A view follows the objects with ``Live``.
     public func live<T>(_ query: Query<T>) -> LiveSequence<[T]> {
         sequence(.objects(query))
     }

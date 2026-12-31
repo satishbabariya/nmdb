@@ -8,6 +8,9 @@ use crate::schema::{Classes, Declared};
 use crate::wire::{invalid, request, Message, Reader};
 use crate::Result;
 
+/// How many parts can be inside each other for a watch to see a change of the innermost. It is in the `DeepChangeChecker` of the engine.
+const WATCHED_DEPTH: usize = 3;
+
 pub(crate) struct Query<'a> {
     class: u16,
     text: &'a str,
@@ -124,23 +127,24 @@ fn parse_find<'a>(reader: &mut Reader<'a>) -> Result<(u16, Value<'a>)> {
     Ok(find)
 }
 
-/// Finds when the answer to a request can be another one.
-pub(crate) fn watch(view: &View, classes: &Classes, message: &[u8]) -> Result<Watch<Changes>> {
+/// Finds when the answer to a request can be another one. True if it can also be another one without a change in the watch.
+pub(crate) fn watch(view: &View, classes: &Classes, message: &[u8]) -> Result<(Watch<Changes>, bool)> {
     let mut reader = Reader::new(message);
-    let found = match reader.u8()? {
+    let (index, found) = match reader.u8()? {
         request::FIND => {
-            let (class, key) = parse_find(&mut reader)?;
-            let class = classes.get(class)?;
-            view.dynamic().query(&class.name, &format!("{} == $0", name_in_queries(&class.key()?.name)), &[key])?
+            let (index, key) = parse_find(&mut reader)?;
+            let class = classes.get(index)?;
+            (index, view.dynamic().query(&class.name, &format!("{} == $0", name_in_queries(&class.key()?.name)), &[key])?)
         }
         what => {
             if !matches!(what, request::ROWS | request::COUNT) {
                 reader.text()?;
             }
-            Query::parse(&mut reader)?.run(view, classes)?
+            let query = Query::parse(&mut reader)?;
+            (query.class, query.run(view, classes)?)
         }
     };
-    Ok(found.watch()?)
+    Ok((found.watch()?, classes.has_parts_below(index.into(), WATCHED_DEPTH)))
 }
 
 #[cfg(test)]

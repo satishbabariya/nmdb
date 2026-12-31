@@ -131,6 +131,8 @@ final class DatabaseTests: XCTestCase {
         try check([2, 3, 4]) { $0.tags.count() == 0 }
         try check([2]) { $0.counts["x"] > 8 }
         try check([1, 3, 4]) { $0.counts["x"] == nil }
+        try check([1, 3, 4]) { $0.counts["x"] != 9 }
+        try check([1, 2, 3, 4]) { $0.counts["x"].isOne(of: [nil, 9]) }
         try check([2]) { $0.counts.containsKey("x") }
         try check([4]) { $0.place.part.height < 0 }
         try check([1, 2, 3]) { $0.place.isMissing }
@@ -196,25 +198,58 @@ final class DatabaseTests: XCTestCase {
         assertFails(.invalidFile) { _ = try Database(text, Note.self) }
     }
 
+    func testTooManyValuesAreAnError() throws {
+        let database = try open()
+        assertFails(.tooLarge) { _ = try database.count(Note.filter { $0.size.isOne(of: (0...65535).map { Optional($0) }) }) }
+    }
+
+    func testALinkHasAKeyOfItsModel() throws {
+        let link = LinkTo<PersonAfter>("x")
+        let encoded = try JSONEncoder().encode(link)
+        XCTAssertEqual(try JSONDecoder().decode(LinkTo<PersonAfter>.self, from: encoded), link)
+        XCTAssertThrowsError(try JSONDecoder().decode(LinkTo<Folder>.self, from: encoded))
+    }
+
+    func testNamesCanBeUnusual() throws {
+        let database = try Database(directory.appendingPathComponent("odd.nmdb"), Odd.self, inMemory: true)
+        try database.write { _ = try $0.put(Odd(id: 1, state: .on)) }
+        XCTAssertEqual(try database.fetch(Odd.all).map(\.state), [.on])
+    }
+
+    private func wait<Value: Equatable>(_ answers: inout LiveSequence<Value>.AsyncIterator, for expected: Value) async throws {
+        while let answer = try await answers.next() {
+            if answer == expected { return }
+        }
+        XCTFail("The answers ended without \(expected)")
+    }
+
     func testLoopsFollowTheChanges() async throws {
         let database = try open()
         var pinned = database.live(Note.filter { $0.isPinned }.sorted { $0.id.ascending }).makeAsyncIterator()
         var count = database.liveCount(Note.all).makeAsyncIterator()
         var one = database.live(Note.self, 2).makeAsyncIterator()
-        while try await pinned.next() != [] {}
-        while try await count.next() != 0 {}
-        while try await one.next() != .some(nil) {}
+        try await wait(&pinned, for: [])
+        try await wait(&count, for: 0)
+        try await wait(&one, for: nil)
 
         let first = Note(id: 1, isPinned: true)
         let second = Note(id: 2, isPinned: true)
         try await database.write { _ = try $0.put(first) }
-        while try await pinned.next() != [first] {}
+        try await wait(&pinned, for: [first])
         // Another program does the same as this one.
         let other = try open()
         try await other.write { _ = try $0.put(second) }
-        while try await pinned.next() != [first, second] {}
-        while try await one.next() != second {}
-        while try await count.next() != 2 {}
+        try await wait(&pinned, for: [first, second])
+        try await wait(&one, for: second)
+        try await wait(&count, for: 2)
+
+        database.close()
+        do {
+            while try await count.next() != nil {}
+            XCTFail("The loop ended without an error")
+        } catch {
+            XCTAssertEqual((error as? DatabaseError)?.kind, .notAllowed)
+        }
     }
 
     func testManyTasksUseOneDatabase() async throws {

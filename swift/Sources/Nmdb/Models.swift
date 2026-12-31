@@ -79,6 +79,18 @@ extension DatabasePart {
 public struct LinkTo<Target: DatabaseModel>: Hashable, Sendable, Codable, DatabaseElement {
     let key: AnyKey
 
+    private enum CodingKeys: CodingKey {
+        case key
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        key = try values.decode(AnyKey.self, forKey: .key)
+        if Target.ID(key) == nil {
+            throw DecodingError.dataCorruptedError(forKey: .key, in: values, debugDescription: "This is no key of \(Target.self)")
+        }
+    }
+
     /// A link to the object with this primary key.
     public init(_ id: Target.ID) {
         key = id.anyKey

@@ -32,7 +32,7 @@ if [ "$1" = kotlin ]; then
     "$tools/d8" --min-api 26 --lib "$platform/android.jar" --output "$code" "$(dirname "$0")"/../kotlin/tests/build/forAndroid/*.jar
     adb push "$code" /data/local/tmp/tests.zip > /dev/null
     adb push "$2" /data/local/tmp/libnmdb_jni.so > /dev/null
-    adb shell "run-as $app sh -c 'cp /data/local/tmp/tests.zip /data/local/tmp/libnmdb_jni.so . && chmod 400 tests.zip &&
+    adb shell "run-as $app sh -c 'rm -f tests.zip && cp /data/local/tmp/tests.zip /data/local/tmp/libnmdb_jni.so . && chmod 400 tests.zip &&
         CLASSPATH=\$PWD/tests.zip app_process -Djava.io.tmpdir=\$PWD -Dnmdb.library=\$PWD/libnmdb_jni.so / org.junit.runner.JUnitCore \\
         dev.nmdb.tests.DatabaseTest dev.nmdb.tests.guide.GuideTest'"
     exit
@@ -42,4 +42,4 @@ program=$1
 shift
 name=$(basename "$program")
 adb push "$program" "/data/local/tmp/$name" > /dev/null
-adb shell "run-as $app sh -c 'cp /data/local/tmp/$name . && chmod 700 $name && TMPDIR=\$PWD RUST_BACKTRACE=1 ./$name $*'"
+adb shell "run-as $app sh -c 'rm -f tests.zip && cp /data/local/tmp/$name . && chmod 700 $name && TMPDIR=\$PWD RUST_BACKTRACE=1 ./$name $*'"

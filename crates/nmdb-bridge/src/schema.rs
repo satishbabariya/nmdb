@@ -1,5 +1,7 @@
 //! The classes that the program declares.
 
+use std::path::PathBuf;
+
 use nmdb::dynamic::{Class, Property, Type};
 use nmdb::Config;
 
@@ -58,6 +60,14 @@ impl Classes {
         class.key_index()?;
         Ok(class)
     }
+
+    /// Whether more than `depth` parts can be inside each other in an object.
+    pub fn has_parts_below(&self, class: usize, depth: usize) -> bool {
+        self.0[class].fields.iter().any(|field| match field.kind {
+            Kind::Part(part) => depth == 0 || self.has_parts_below(part, depth - 1),
+            _ => false,
+        })
+    }
 }
 
 /// A property that had another name.
@@ -67,10 +77,11 @@ struct Renamed {
     new: String,
 }
 
-/// Reads how to open a database.
-pub(crate) fn parse(message: &[u8]) -> Result<(Config, Classes)> {
+/// Reads how to open a database, and the path of its file.
+pub(crate) fn parse(message: &[u8]) -> Result<(PathBuf, Config, Classes)> {
     let mut reader = Reader::new(message);
-    let mut config = Config::new(reader.text()?);
+    let path = PathBuf::from(reader.text()?);
+    let mut config = Config::new(&path);
     if reader.u8()? != 0 {
         config = config.in_memory();
     }
@@ -156,7 +167,7 @@ pub(crate) fn parse(message: &[u8]) -> Result<(Config, Classes)> {
     if !renamed.is_empty() {
         config = with_renamed(config, renamed);
     }
-    Ok((config, Classes(classes)))
+    Ok((path, config, Classes(classes)))
 }
 
 fn type_of(number: u8, target: &str) -> Result<Type> {

@@ -4,13 +4,13 @@ package dev.nmdb
  * The objects of a data class are in the database. The class needs a property with [Key], and KSP makes an object for queries with it:
  * `NoteModel` for the class `Note`.
  *
- * Each property of the constructor is in the database. It can have one of these types, or `null` too:
+ * Each property of the constructor is in the database. It can have one of these types:
  *
  * - `Long`, `Int`, `Short`, `Boolean`, `Float`, `Double`, `String`, `ByteArray`, `java.math.BigDecimal`, `java.time.Instant`,
- *   `java.util.UUID`, and an enum, whose name is in the file
- * - a [Link] to an object of another model, which can always be missing
- * - a class with [Part]
- * - a `List`, a `Set` or a `Map<String, …>` of these
+ *   `java.util.UUID`, and an enum, whose name is in the file. They can be `null` too.
+ * - a [Link] to an object of another model, or `null`. The type must have the `?`.
+ * - a class with [Part], or `null`. The type must have the `?`.
+ * - a `List` or a `Map<String, …>` of these, or a `Set`, but not of parts. The collection cannot be `null`, and neither can links and parts in it.
  *
  * @property name the name of the class in the file, if it is another one
  */

@@ -13,9 +13,12 @@ use jni::{jni_sig, jni_str, Env, EnvUnowned};
 use nmdb_bridge::handles::{self, guarded};
 use nmdb_bridge::{Error, ErrorKind, Result, Writer};
 
-/// The bytes of an answer or an error, as Kotlin gets them.
+/// The bytes of an answer or an error, as Kotlin gets them. An array of Java has fewer bytes than 2^31.
 fn packed(result: Result<Vec<u8>>) -> Vec<u8> {
     let (mut bytes, status) = match result {
+        Ok(bytes) if bytes.len() >= i32::MAX as usize => {
+            (Error::new(ErrorKind::TooLarge, "The result is too large. A query can have a limit").to_bytes(), 1)
+        }
         Ok(bytes) => (bytes, 0),
         Err(error) => (error.to_bytes(), 1),
     };
@@ -32,14 +35,7 @@ fn answer<'l>(
     let run = |env: &mut Env<'l>| -> jni::errors::Result<_> {
         let message = env.convert_byte_array(&message)?;
         let result = guarded(|| body(env, &message));
-        // An array has fewer bytes than 2^31.
-        let bytes = match packed(result) {
-            bytes if bytes.len() > i32::MAX as usize => {
-                packed(Err(Error::new(ErrorKind::TooLarge, "The result is too large. A query can have a limit")))
-            }
-            bytes => bytes,
-        };
-        env.byte_array_from_slice(&bytes)
+        env.byte_array_from_slice(&packed(result))
     };
     env.with_env(run).resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -95,7 +91,8 @@ pub extern "system" fn Java_dev_nmdb_Native_write<'l>(
 
 /// # Safety
 ///
-/// `writer` must be a transaction that [`Java_dev_nmdb_Native_write`] gave to the caller, which has not returned yet.
+/// `writer` must be a transaction that [`Java_dev_nmdb_Native_write`] gave to the caller, which has not returned yet. The call must be in the
+/// thread of that function, so that no other call uses the transaction at the same time. The class `Transaction` in Kotlin checks both.
 #[no_mangle]
 pub unsafe extern "system" fn Java_dev_nmdb_Native_writerRead<'l>(
     env: EnvUnowned<'l>,
@@ -104,7 +101,7 @@ pub unsafe extern "system" fn Java_dev_nmdb_Native_writerRead<'l>(
     request: JByteArray<'l>,
 ) -> JByteArray<'l> {
     let writer = ptr::with_exposed_provenance::<Writer>(writer as usize);
-    // SAFETY: the caller guarantees it.
+    // SAFETY: the caller guarantees that the transaction exists, and that nothing changes it during the call.
     answer(env, request, |_, request| unsafe { &*writer }.read(request))
 }
 
@@ -119,7 +116,8 @@ pub unsafe extern "system" fn Java_dev_nmdb_Native_writerApply<'l>(
     command: JByteArray<'l>,
 ) -> JByteArray<'l> {
     let writer = ptr::with_exposed_provenance_mut::<Writer>(writer as usize);
-    // SAFETY: the caller guarantees it. Nothing else uses the transaction while the body of the write runs.
+    // SAFETY: the caller guarantees that the transaction exists, and that nothing else uses it during the call. The function that gave it only
+    // waits for the body of the write.
     answer(env, command, |_, command| unsafe { &mut *writer }.apply(command))
 }
 

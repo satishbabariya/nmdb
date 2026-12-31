@@ -30,7 +30,7 @@ pub fn get(number: u64) -> Result<Arc<Store>> {
     stores().0.get(&number).cloned().ok_or_else(|| Error::new(ErrorKind::NotAllowed, "The database is closed"))
 }
 
-/// Closes a store. What another thread does with it now ends first.
+/// Closes a store. If another thread reads or writes now, that goes on, and the file is closed after it.
 pub fn close(number: u64) {
     // The store waits for its thread, which can need the lock.
     let store = stores().0.remove(&number);

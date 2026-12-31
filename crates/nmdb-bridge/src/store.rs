@@ -1,6 +1,7 @@
 //! [`Store`]
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,6 +20,8 @@ use crate::{Error, Result};
 /// An open database for all threads of a program.
 pub struct Store {
     config: Config,
+    /// The same for all stores of a file.
+    path: PathBuf,
     shared: Arc<Shared>,
     next_id: AtomicU64,
     /// `None` when the store closes: that ends the thread.
@@ -51,8 +54,8 @@ impl Shared {
 }
 
 thread_local! {
-    /// The stores to which this thread writes now.
-    static WRITING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// The files to which this thread writes now.
+    static WRITING: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Forgets that the thread writes.
@@ -67,7 +70,7 @@ impl Drop for Writing {
 impl Store {
     /// Opens a database. [`wire`](crate::wire) has the format of the message.
     pub fn open(message: &[u8]) -> Result<Self> {
-        let (config, classes) = schema::parse(message)?;
+        let (path, config, classes) = schema::parse(message)?;
         let shared = Arc::new(Shared { classes, newest: Mutex::default() });
         let (orders, received) = channel();
         let (opened, result) = channel();
@@ -92,9 +95,12 @@ impl Store {
         let failed = |error: std::io::Error| Error::new(ErrorKind::Io, format!("The database has no thread: {error}"));
         let thread = thread::Builder::new().name("nmdb".into()).spawn(run).map_err(failed)?;
         let ended = |_| Error::new(ErrorKind::Other, "The thread of the database ended");
-        let store =
-            Store { config, shared, next_id: AtomicU64::new(1), orders: Some(orders), thread: Some(thread) };
+        let mut store = Store { config, path, shared, next_id: AtomicU64::new(1), orders: Some(orders), thread: Some(thread) };
         result.recv().map_err(ended)??;
+        // Only now is the file there for sure.
+        if let Ok(path) = store.path.canonicalize() {
+            store.path = path;
+        }
         Ok(store)
     }
 
@@ -105,13 +111,12 @@ impl Store {
 
     /// Runs `body` in a transaction, which is saved if `body` returns `Ok`. All reads after this have the changes.
     pub fn write<E: From<Error>>(&self, body: impl FnOnce(&mut Writer) -> core::result::Result<(), E>) -> core::result::Result<(), E> {
-        let this = std::ptr::from_ref(self).addr();
-        let is_nested = WRITING.with_borrow(|stores| stores.contains(&this));
+        let is_nested = WRITING.with_borrow(|files| files.contains(&self.path));
         if is_nested {
             // The thread would wait for itself.
             return Err(Error::new(ErrorKind::NotAllowed, "This thread already writes to the database. Use that transaction").into());
         }
-        WRITING.with_borrow_mut(|stores| stores.push(this));
+        WRITING.with_borrow_mut(|files| files.push(self.path.clone()));
         let _writing = Writing;
         let mut database = self.config.open().map_err(Error::from)?;
         let mut transaction = database.begin().map_err(Error::from)?;
@@ -127,7 +132,7 @@ impl Store {
     }
 
     /// Calls `deliver` with the answer to a request, and again each time that it is another one, until [`forget`](Self::forget) with the number
-    /// that this returns.
+    /// that this returns. An error that says that the database is closed is the last answer.
     pub fn watch(&self, request: &[u8], deliver: Deliver) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.order(Order::Watch { id, request: request.to_vec(), deliver });

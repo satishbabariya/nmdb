@@ -32,7 +32,10 @@ struct Fragment: Hashable, Sendable {
         Fragment(left) + right
     }
 
-    func write(to output: inout Output) {
+    func write(to output: inout Output) throws {
+        guard let count = UInt16(exactly: arguments.count) else {
+            throw DatabaseError(.tooLarge, "A query has more than \(UInt16.max) values")
+        }
         var numbered = ""
         var next = 0
         for character in text {
@@ -44,7 +47,7 @@ struct Fragment: Hashable, Sendable {
             }
         }
         output.add(text: numbered)
-        output.add(number: UInt16(arguments.count))
+        output.add(number: count)
         for argument in arguments {
             output.bytes += argument
         }
@@ -145,6 +148,20 @@ public struct Column<Value> {
         Condition(fragment: path + " \(word) " + value, roots: [root])
     }
 
+    func isEqual(_ value: some DatabaseValue) -> Condition {
+        let value = Fragment { value.write(to: &$0) }
+        return value.arguments == [[Tag.null]] ? isNull(true) : compare("==", value)
+    }
+
+    func isDifferent(_ value: some DatabaseValue) -> Condition {
+        let value = Fragment { value.write(to: &$0) }
+        if value.arguments == [[Tag.null]] {
+            return isNull(false)
+        }
+        // A dictionary without elements has no value for a key, not even a null, and a comparison with that is false.
+        return isElement ? compare("==", value).opposite : compare("!=", value)
+    }
+
     func isNull(_ isNull: Bool) -> Condition {
         let null = Fragment { $0.add(byte: Tag.null) }
         if isNull && isElement {
@@ -185,19 +202,19 @@ extension Column: ConditionConvertible where Value == Bool {
 // MARK: Values
 
 public func == <Value: DatabaseValue>(column: Column<Value>, value: Value) -> Condition {
-    column.compare("==", value)
+    column.isEqual(value)
 }
 
 public func != <Value: DatabaseValue>(column: Column<Value>, value: Value) -> Condition {
-    column.compare("!=", value)
+    column.isDifferent(value)
 }
 
 public func == <Value: DatabaseValue>(column: Column<Value?>, value: Value?) -> Condition {
-    value.map { column.compare("==", $0) } ?? column.isNull(true)
+    column.isEqual(value)
 }
 
 public func != <Value: DatabaseValue>(column: Column<Value?>, value: Value?) -> Condition {
-    value.map { column.compare("!=", $0) } ?? column.isNull(false)
+    column.isDifferent(value)
 }
 
 public func < <Value: OrderedValue>(column: Column<Value>, value: Value) -> Condition { column.compare("<", value) }
@@ -212,7 +229,7 @@ public func >= <Value: OrderedValue>(column: Column<Value?>, value: Value) -> Co
 extension Column where Value: DatabaseValue {
     /// The value is one of these.
     public func isOne(of values: some Sequence<Value>) -> Condition {
-        let conditions = values.map { compare("==", $0) }
+        let conditions = values.map { isEqual($0) }
         guard let first = conditions.first else {
             return Condition(fragment: Fragment("FALSEPREDICATE"), roots: [])
         }

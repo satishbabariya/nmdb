@@ -118,7 +118,7 @@ private class ModelProcessor(private val generator: CodeGenerator, private val l
             throw Mistake("A model needs exactly one property with @Key", type)
         }
 
-        val className = type.qualifiedName!!.asString()
+        val className = type.nameInCode()
         val generated = type.generatedName(isPart)
         val visibility = if (type.isInternalInside()) "internal" else "public"
         val nameInFile = type.annotation(if (isPart) PART else MODEL)!!.arguments.first().value as String
@@ -132,7 +132,7 @@ private class ModelProcessor(private val generator: CodeGenerator, private val l
             appendLine("// KSP made this file from the class ${type.simpleName.asString()}.")
             appendLine("@file:Suppress(\"RedundantVisibilityModifier\", \"ktlint\")")
             appendLine()
-            if (packageName.isNotEmpty()) appendLine("package ${packageName.split('.').joinToString(".") { "`$it`" }}\n")
+            if (packageName.isNotEmpty()) appendLine("package ${quoted(packageName)}\n")
             // A name with its own import comes before a class of the program with that name.
             for (used in imports) appendLine("import dev.nmdb.$used")
             appendLine()
@@ -142,16 +142,16 @@ private class ModelProcessor(private val generator: CodeGenerator, private val l
             for (field in fields) appendLine("        public val `${field.name}` = ${field.column}")
             appendLine("    }\n")
             appendLine("    override fun columns(place: Place): Columns = Columns(place)\n")
-            for (field in fields) appendLine("    private val codec_${field.name} = ${field.codec}")
+            fields.forEachIndexed { index, field -> appendLine("    private val codec$index = ${field.codec}") }
             appendLine()
             appendLine("    override val properties: List<Property> = listOf(")
-            for (field in fields) appendLine("        Property(${literal(field.name)}, codec_${field.name}${field.flags}),")
+            fields.forEachIndexed { index, field -> appendLine("        Property(${literal(field.name)}, codec$index${field.flags}),") }
             appendLine("    )\n")
             appendLine("    override fun write(output: Output, value: $className) {")
-            for (field in fields) appendLine("        codec_${field.name}.write(output, value.`${field.name}`)")
+            fields.forEachIndexed { index, field -> appendLine("        codec$index.write(output, value.`${field.name}`)") }
             appendLine("    }\n")
             appendLine("    override fun read(input: Input): $className = $className(")
-            for (field in fields) appendLine("        `${field.name}` = codec_${field.name}.read(input),")
+            fields.forEachIndexed { index, field -> appendLine("        `${field.name}` = codec$index.read(input),") }
             appendLine("    )")
             if (key != null) appendLine("\n    override fun keyOf(value: $className): ${key.type} = value.`${key.name}`")
             appendLine("}")
@@ -197,7 +197,7 @@ private class Field(
             if (collection != null) {
                 if (type.isMarkedNullable) throw Mistake("$name can be empty, but not null", parameter)
                 if (isObject && isOptional) throw Mistake("The elements of $name cannot be null", parameter)
-                if (collection == "map" && type.arguments.first().type!!.resolve().declaration.qualifiedName?.asString() != "kotlin.String") {
+                if (collection == "map" && type.arguments.first().type!!.resolve().withoutAlias().declaration.qualifiedName?.asString() != "kotlin.String") {
                     throw Mistake("The keys of $name must be a String", parameter)
                 }
                 if (collection == "set" && element is Element.Part) throw Mistake("$name must be a List: parts are never the same", parameter)
@@ -266,7 +266,7 @@ private class Field(
             val declaration = type.declaration as? KSClassDeclaration
             val name = declaration?.qualifiedName?.asString() ?: throw Mistake("The type of the property is not known", node)
             simpleTypes[name]?.let { return Element.Value(it) }
-            if (declaration.classKind == ClassKind.ENUM_CLASS) return Element.Enum(name)
+            if (declaration.classKind == ClassKind.ENUM_CLASS) return Element.Enum(declaration.nameInCode())
             if (declaration.annotation(PART) != null) return Element.Part(declaration.generatedQualifiedName(true))
             if (name == "dev.nmdb.Link") {
                 val target = type.arguments.single().type?.resolve()?.withoutAlias()?.declaration as? KSClassDeclaration
@@ -288,7 +288,12 @@ private fun KSClassDeclaration.generatedName(isPart: Boolean): String {
 }
 
 private fun KSClassDeclaration.generatedQualifiedName(isPart: Boolean): String =
-    listOf(packageName.asString(), generatedName(isPart)).filter { it.isNotEmpty() }.joinToString(".")
+    quoted(listOf(packageName.asString(), generatedName(isPart)).filter { it.isNotEmpty() }.joinToString("."))
+
+private fun KSClassDeclaration.nameInCode(): String = quoted(qualifiedName!!.asString())
+
+/** A name with packages, in which each part can be a word of Kotlin. */
+private fun quoted(name: String): String = name.split('.').joinToString(".") { "`$it`" }
 
 private fun KSClassDeclaration.isInternalInside(): Boolean =
     generateSequence(this) { it.parentDeclaration as? KSClassDeclaration }.any { it.isInternal() }
