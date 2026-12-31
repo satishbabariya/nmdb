@@ -10,7 +10,7 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use store::{Draft, Filter, Summary};
+use store::{Draft, Filter, Note, NoteRef};
 
 const HELP: &str = "\
 notes [--file FILE] COMMAND
@@ -152,13 +152,13 @@ fn run(arguments: Arguments, out: &mut impl Write) -> Any<()> {
         ("list", words) => {
             let words = words.join(" ");
             let filter = Filter { words: &words, tag: tags.first().map(String::as_str), trash };
-            for note in store::list(&database, &filter)? {
-                writeln!(out, "{}", line(&note))?;
+            for note in &store::list(&database, &filter)? {
+                writeln!(out, "{}", line(&note?)?)?;
             }
         }
         ("show", [id]) => {
-            let note = store::note(&database, number(id)?)?.ok_or_else(|| format!("There is no note {id}"))?;
-            show(out, &note)?;
+            let note = database.find::<Note>(number(id)?)?.ok_or_else(|| format!("There is no note {id}"))?;
+            show(&database, out, &note)?;
         }
         ("edit", [id]) => {
             if title.is_none() && body.is_none() {
@@ -167,10 +167,10 @@ fn run(arguments: Arguments, out: &mut impl Write) -> Any<()> {
             let edited = database.write(|tx| {
                 store::edit(tx, number(id)?, |note| {
                     if let Some(title) = &title {
-                        note.set("title", title)?;
+                        note.set_title(title)?;
                     }
                     if let Some(body) = &body {
-                        note.set("body", body)?;
+                        note.set_body(body)?;
                     }
                     Ok(())
                 })
@@ -180,16 +180,20 @@ fn run(arguments: Arguments, out: &mut impl Write) -> Any<()> {
         }
         ("tag", [id, tags @ ..]) => {
             let number = number(id)?;
-            found(id, database.write(|tx| Ok::<_, nmdb::Error>(store::set_tags(tx, number, tags.iter().copied())? && store::edit(tx, number, |_| Ok(()))?))?)?;
+            let edited = database.write(|tx| {
+                let tags = store::tag_keys(tx, tags.iter().copied())?;
+                store::edit(tx, number, |note| note.set_tags(&tags).map(drop))
+            })?;
+            found(id, edited)?;
         }
         ("pin" | "unpin", [id]) => {
             let number = number(id)?;
-            found(id, database.write(|tx| store::edit(tx, number, |note| note.set("pinned", command == "pin").map(drop)))?)?;
+            found(id, database.write(|tx| store::edit(tx, number, |note| note.set_pinned(command == "pin").map(drop)))?)?;
         }
         ("delete" | "restore", [id]) => {
             let number = number(id)?;
             let deleted = (command == "delete").then(SystemTime::now);
-            found(id, database.write(|tx| store::edit(tx, number, |note| note.set("deleted", deleted).map(drop)))?)?;
+            found(id, database.write(|tx| store::edit(tx, number, |note| note.set_deleted(deleted).map(drop)))?)?;
         }
         ("link", [from, to]) => {
             let (from_number, to_number) = (number(from)?, number(to)?);
@@ -241,36 +245,46 @@ fn run(arguments: Arguments, out: &mut impl Write) -> Any<()> {
     Ok(())
 }
 
-fn line(note: &Summary) -> String {
-    let pin = if note.is_pinned { '*' } else { ' ' };
-    let tags: String = note.tags.iter().map(|tag| format!(" #{tag}")).collect();
-    format!("{:5} {pin} {}  {}{tags}", note.id, json::date(note.changed), note.title)
+fn line(note: &NoteRef) -> nmdb::Result<String> {
+    let pin = if note.pinned()? { '*' } else { ' ' };
+    let tags: String = store::tag_names(note)?.iter().map(|tag| format!(" #{tag}")).collect();
+    Ok(format!("{:5} {pin} {}  {}{tags}", note.id()?, json::date(note.changed()?), note.title()?))
 }
 
-fn show(out: &mut impl Write, note: &store::Note) -> io::Result<()> {
-    writeln!(out, "{}", line(&note.summary))?;
-    writeln!(out, "Created {}{}", json::date(note.created), if note.is_in_trash { ", in the trash" } else { "" })?;
-    for (key, value) in &note.details {
+fn show(database: &nmdb::View, out: &mut impl Write, note: &NoteRef) -> Any<()> {
+    writeln!(out, "{}", line(note)?)?;
+    let trash = if note.deleted()?.is_some() { ", in the trash" } else { "" };
+    writeln!(out, "Created {}{trash}", json::date(note.created()?))?;
+    let mut details = note.details()?.iter().collect::<nmdb::Result<Vec<_>>>()?;
+    details.sort();
+    for (key, value) in details {
         writeln!(out, "{key}: {value}")?;
     }
-    for (what, notes) in [("Link to", &note.links), ("Link from", &note.linked_from)] {
-        for (id, title) in notes {
-            writeln!(out, "{what} {id} {title}")?;
-        }
+    for other in note.links()?.objects() {
+        let other = other?;
+        writeln!(out, "Link to {} {}", other.id()?, other.title()?)?;
     }
-    for (name, size) in &note.attachments {
-        writeln!(out, "File {name} ({size} bytes)")?;
+    for other in &store::linked_from(database, note)? {
+        let other = other?;
+        writeln!(out, "Link from {} {}", other.id()?, other.title()?)?;
     }
-    if !note.body.is_empty() {
-        writeln!(out, "\n{}", note.body.trim_end())?;
+    for file in note.attachments()?.iter() {
+        let file = file?;
+        writeln!(out, "File {} ({} bytes)", file.name()?, file.data()?.len())?;
+    }
+    if !note.body()?.is_empty() {
+        writeln!(out, "\n{}", note.body()?.trim_end())?;
     }
     Ok(())
 }
 
 /// Prints what other programs change.
 fn watch(database: &mut nmdb::Database, out: &mut impl Write) -> Any<()> {
-    let mut watch = store::find(database, &Filter::default())?.watch()?;
-    let mut shown = store::list(database, &Filter::default())?;
+    let titles = |database: &nmdb::View| -> nmdb::Result<Vec<String>> {
+        store::list(database, &Filter::default())?.iter().map(|note| note?.title().map(str::to_owned)).collect()
+    };
+    let mut watch = store::list(database, &Filter::default())?.watch()?;
+    let mut shown = titles(database)?;
     writeln!(out, "Watching {} notes.", shown.len())?;
     loop {
         out.flush()?;
@@ -279,24 +293,24 @@ fn watch(database: &mut nmdb::Database, out: &mut impl Write) -> Any<()> {
         let changes = watch.changes();
         if changes.iter().all(nmdb::Changes::is_empty) {
             // The first changes are empty. The next indexes are those of the list of now.
-            shown = store::list(database, &Filter::default())?;
+            shown = titles(database)?;
             continue;
         }
-        let now = store::list(database, &Filter::default())?;
+        let now = titles(database)?;
         // The indexes are those of each step. With several steps, only the first and the last list are known.
         if let [change] = &*changes {
             for &index in &change.deletions {
                 if !change.moves.iter().any(|&(from, _)| from == index) {
-                    writeln!(out, "- {}", shown[index].title)?;
+                    writeln!(out, "- {}", shown[index])?;
                 }
             }
             for &index in &change.insertions {
                 if !change.moves.iter().any(|&(_, to)| to == index) {
-                    writeln!(out, "+ {}", now[index].title)?;
+                    writeln!(out, "+ {}", now[index])?;
                 }
             }
             for &index in &change.new_modifications {
-                writeln!(out, "~ {}", now[index].title)?;
+                writeln!(out, "~ {}", now[index])?;
             }
         } else {
             writeln!(out, "{} notes", now.len())?;

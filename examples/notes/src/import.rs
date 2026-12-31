@@ -37,7 +37,9 @@ fn file(name: &str, text: &str) -> Draft {
             match key.trim() {
                 "title" => draft.title = value.trim_matches('"').into(),
                 "tags" => draft.tags = value.trim_matches(['[', ']']).split(',').map(|tag| tag.trim().into()).collect(),
-                key => draft.details.push((key.into(), value.into())),
+                key => {
+                    draft.details.insert(key.into(), value.into());
+                }
             }
         }
     }
@@ -65,7 +67,7 @@ mod tests {
         let draft = file("a", "---\ntitle: \"Soup\"\ntags: [food, winter]\nauthor: Ada\n---\n\nBoil water.\n");
         assert_eq!((&*draft.title, &*draft.body), ("Soup", "Boil water.\n"));
         assert_eq!(draft.tags, ["food", "winter"]);
-        assert_eq!(draft.details, [("author".into(), "Ada".into())]);
+        assert_eq!(draft.details, [("author".into(), "Ada".into())].into());
         let draft = file("a", "---\r\ntags: food\r\n---\r\n# Soup\r\n\r\nBoil\r\n");
         assert_eq!((&*draft.title, &*draft.body, draft.tags.len()), ("Soup", "Boil\n", 1));
         let draft = file("a", "# Soup\n\nBoil water.");

@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use nmdb::{Class, Config, Database, Error, Property, Result, Type};
+use nmdb::dynamic::{Class, Property, Type};
+use nmdb::{Config, Database, Error, Result};
 
 const PATH: &str = "NMDB_TEST_PROCESSES_PATH";
 const WRITERS: i64 = 4;
@@ -23,13 +24,13 @@ fn config(path: &Path, key: Option<[u8; 64]>) -> Config {
 /// Each number has as many entries as it says, in every version.
 fn check(database: &Database) -> Result<i64> {
     let mut sum = 0;
-    for writer in database.all("Writer")?.iter() {
+    for writer in database.dynamic().all("Writer")?.iter() {
         let writer = writer?;
         let (id, written) = (writer.get::<i64>("id")?, writer.get::<i64>("written")?);
-        assert_eq!(database.query("Entry", "writer == $0", &[id.into()])?.len()? as i64, written);
+        assert_eq!(database.dynamic().query("Entry", "writer == $0", &[id.into()])?.len()? as i64, written);
         sum += written;
     }
-    assert_eq!(database.all("Entry")?.len()? as i64, sum);
+    assert_eq!(database.dynamic().all("Entry")?.len()? as i64, sum);
     Ok(sum)
 }
 
@@ -42,9 +43,9 @@ fn write_until_killed() {
     let mut database = config(path.as_ref(), key).open().unwrap();
     for number in 0.. {
         let written = database.write(|tx| {
-            tx.find_or_create("Writer", id)?.0.add("written", 1)?;
+            tx.dynamic_mut().find_or_create("Writer", id)?.0.add("written", 1)?;
             let text = "entry ".repeat(1 + number % 50);
-            tx.create("Entry")?.set("writer", id)?.set("text", &*text).map(drop)
+            tx.dynamic_mut().create("Entry")?.set("writer", id)?.set("text", &*text).map(drop)
         });
         // No writer must open the file again because another one was killed.
         written.unwrap();
@@ -101,8 +102,8 @@ fn kill_writers(name: &str, is_encrypted: bool) -> Result<()> {
     }
     let mut database = config(&path, key).open()?;
     let sum = check(&database)?;
-    database.write(|tx| tx.delete_all("Entry"))?;
-    assert!(database.compact()? && database.all("Entry")?.is_empty()?);
+    database.write(|tx| tx.dynamic_mut().delete_all("Entry"))?;
+    assert!(database.compact()? && database.dynamic().all("Entry")?.is_empty()?);
     println!("{sum} commits");
     drop(database);
     std::fs::remove_dir_all(&directory).unwrap();
@@ -144,8 +145,8 @@ fn the_next_writer_completes_the_commit_of_a_dead_one() -> Result<()> {
         lock_file.write_all(&[1]).unwrap();
 
         database.write(|tx| {
-            tx.find_or_create("Writer", 0)?.0.add("written", 1)?;
-            tx.create("Entry")?.set("writer", 0)?.set("text", "").map(drop)
+            tx.dynamic_mut().find_or_create("Writer", 0)?.0.add("written", 1)?;
+            tx.dynamic_mut().create("Entry")?.set("writer", 0)?.set("text", "").map(drop)
         })?;
         assert_eq!(check(&database)?, written);
         lock_file.seek(SeekFrom::Start(3)).unwrap();

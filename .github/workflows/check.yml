@@ -72,7 +72,7 @@ jobs:
           echo "CARGO_TARGET_X86_64_LINUX_ANDROID_RUNNER=$GITHUB_WORKSPACE/.github/run-on-android.sh" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$tools/x86_64-linux-android26-clang
-          cargo test --release --target "$TARGET" -p nmdb-core -p nmdb --lib --test api --test processes --no-run
+          cargo test --release --target "$TARGET" -p nmdb-core -p nmdb --lib --test api --test typed --test processes --no-run
       - name: Start the emulator
         run: |
           sudo chmod 666 /dev/kvm
@@ -85,7 +85,7 @@ jobs:
             > "$RUNNER_TEMP/emulator.txt" 2>&1 &
           timeout 300 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
           .github/run-on-android.sh install
-      - run: cargo test --release --target "$TARGET" -p nmdb-core -p nmdb --lib --test api --test processes --no-fail-fast
+      - run: cargo test --release --target "$TARGET" -p nmdb-core -p nmdb --lib --test api --test typed --test processes --no-fail-fast
       - if: failure()
         run: cat "$RUNNER_TEMP/emulator.txt"; timeout 20 adb logcat -d -b crash | tail -100
 
@@ -107,7 +107,7 @@ jobs:
           phone=$(xcrun simctl list devices available --json |
             jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][-1].udid')
           xcrun simctl boot "$phone"
-      - run: cargo test --release --target "$TARGET" -p nmdb-core -p nmdb --lib --test api --test processes --no-fail-fast
+      - run: cargo test --release --target "$TARGET" -p nmdb-core -p nmdb --lib --test api --test typed --test processes --no-fail-fast
 
   compare:
     name: ${{ matrix.name }}

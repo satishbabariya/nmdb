@@ -14,6 +14,6 @@ mod flex_tables;
 mod grammar;
 #[cfg(not(test))]
 pub(crate) mod keypath_mapping;
-mod lexer;
+pub(crate) mod lexer;
 #[cfg_attr(test, allow(dead_code))]
 mod syntax;
