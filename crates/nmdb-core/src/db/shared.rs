@@ -32,7 +32,7 @@ pub(super) struct SharedInfo {
     pub(super) init_complete: AtomicU8,
     pub(super) size_of_mutex: u8,
     pub(super) size_of_condvar: u8,
-    /// 1 while the version list changes for a commit. If a process ends then, no other can write.
+    /// 1 while the version list changes for a commit. If a process ends then, the next writer completes it.
     pub(super) commit_in_critical_phase: AtomicU8,
     pub(super) file_format_version: Cell<u8>,
     pub(super) history_type: i8,
