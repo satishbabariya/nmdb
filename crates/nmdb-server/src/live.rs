@@ -36,6 +36,8 @@ struct Live {
     token: String,
     open: Arc<Open>,
     answers: Vec<(u64, Shape, watch::Receiver<Newest>)>,
+    /// The query after the one of the last event. Each gets its turn, also if another one changes all the time.
+    turn: usize,
     /// There is a new answer.
     news: Arc<Notify>,
     _permit: OwnedSemaphorePermit,
@@ -56,7 +58,7 @@ pub async fn live(server: Arc<Server>, database: String, token: String, queries:
     let permit = open.streams.clone().try_acquire_owned().map_err(|_| {
         Error::new(axum::http::StatusCode::TOO_MANY_REQUESTS, "tooManyStreams", "Too many clients wait for changes of this database")
     })?;
-    let mut live = Live { server, database, token, open, answers: Vec::new(), news: Arc::default(), _permit: permit };
+    let mut live = Live { server, database, token, open, answers: Vec::new(), turn: 0, news: Arc::default(), _permit: permit };
     for (index, query) in queries.queries.iter().enumerate() {
         let (request, shape) = query.compile(&live.server.databases.classes).map_err(|error| error.at(format!("queries[{index}]")))?;
         let (sender, receiver) = watch::channel(None);
@@ -67,8 +69,8 @@ pub async fn live(server: Arc<Server>, database: String, token: String, queries:
         };
         let id = live.open.store.watch(&request, Box::new(deliver));
         live.answers.push((id, shape, receiver));
-    }
-    for (index, (_, _, receiver)) in live.answers.iter_mut().enumerate() {
+        // The next query comes only after this answer, so that a request with a mistake or with too much data ends early.
+        let (_, _, receiver) = live.answers.last_mut().expect("it was added");
         let Ok(answer) = receiver.wait_for(Option::is_some).await else { return Err(Error::internal("the thread of a database ended")) };
         if let Some(Err(error)) = &*answer {
             return Err(Error::from(error.clone()).at(format!("queries[{index}]")));
@@ -93,7 +95,8 @@ pub async fn live(server: Arc<Server>, database: String, token: String, queries:
 impl Live {
     async fn next(&mut self) -> Result<Event> {
         loop {
-            for index in 0..self.answers.len() {
+            for offset in 0..self.answers.len() {
+                let index = (self.turn + offset) % self.answers.len();
                 let (_, _, receiver) = &mut self.answers[index];
                 match receiver.has_changed() {
                     Ok(true) => return self.event(index).await,
@@ -113,6 +116,7 @@ impl Live {
 
     async fn event(&mut self, index: usize) -> Result<Event> {
         self.check().await?;
+        self.turn = index + 1;
         let (_, shape, receiver) = &mut self.answers[index];
         let answer = receiver.borrow_and_update().clone().expect("there was a first answer")?;
         let classes = self.server.databases.classes.clone();

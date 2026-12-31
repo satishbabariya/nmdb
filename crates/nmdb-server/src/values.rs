@@ -205,7 +205,11 @@ fn simple_from_json(message: &mut Message, tag: u8, json: &Json) -> Result<()> {
             ("an integer", int.map(Value::Int))
         }
         tag::BOOL => ("true or false", json.as_bool().map(Value::Bool)),
-        tag::FLOAT => ("a number", json_to_number(json).map(|number| Value::Float(number as f32))),
+        tag::FLOAT => ("a number", {
+            let float = json_to_number(json).map(|number| (number, number as f32));
+            // A number that is too large would become infinity.
+            float.filter(|(number, float)| float.is_infinite() == number.is_infinite()).map(|(_, float)| Value::Float(float))
+        }),
         tag::DOUBLE => ("a number", json_to_number(json).map(Value::Double)),
         tag::STRING => ("a text", text.map(Value::String)),
         tag::BINARY => {

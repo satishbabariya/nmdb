@@ -6,7 +6,7 @@ use nmdb::dynamic::{Object, ObjectMut, Value};
 use nmdb::{ErrorKind, View};
 
 use crate::schema::{Classes, Collection, Field, Kind};
-use crate::wire::{invalid, tag, Message, Reader};
+use crate::wire::{invalid, tag, too_large, Message, Reader};
 use crate::{Error, Result};
 
 /// What a property has.
@@ -93,7 +93,7 @@ fn send_fields(message: &mut Message, view: &View, classes: &Classes, class: usi
 }
 
 fn send(message: &mut Message, view: &View, classes: &Classes, kind: Kind, data: &Data) -> Result<()> {
-    match (data, kind) {
+    let result = match (data, kind) {
         (Data::Value(Value::Link(key)), Kind::Link(class)) => {
             let Some(object) = view.dynamic().get(*key)? else {
                 return Err(Error::new(ErrorKind::NotFound, "A link is to an object that does not exist"));
@@ -119,7 +119,11 @@ fn send(message: &mut Message, view: &View, classes: &Classes, kind: Kind, data:
             send_fields(message, view, classes, class, fields)
         }
         (Data::Part(_), _) => unreachable!("only a property for parts was read as one"),
+    };
+    if message.0.len() > classes.max_answer {
+        return Err(too_large());
     }
+    result
 }
 
 /// Reads an object from a message. The links are to objects of `view`.

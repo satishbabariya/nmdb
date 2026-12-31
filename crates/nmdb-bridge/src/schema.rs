@@ -53,7 +53,7 @@ impl Declared {
 
 pub(crate) struct Classes {
     pub all: Vec<Declared>,
-    /// The bytes of an answer after which no other object is added.
+    /// The bytes that an answer can have, and all answers together that the live requests keep.
     pub max_answer: usize,
 }
 

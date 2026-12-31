@@ -49,6 +49,15 @@ console.log("restart the server");
 await once(process.stdin, "data");
 await db.write({ insert: "Note", value: { id: 3, title: "" } });
 await two.until(([, max]) => max.value === 3);
-assert(!(await Promise.race([one.until((answer) => answer.count === 3), Promise.resolve()])));
+const late = new Promise((resolve) => setTimeout(resolve, 1000, "nothing"));
+assert.equal(await Promise.race([one.until((answer) => answer.count === 3), late]), "nothing");
+
+// An error of the program itself is told once too.
+let calls = 0;
+const mistake = new Error("a mistake");
+const told = await new Promise((resolve) => db.live({ from: "Note", count: true }, () => { calls++; throw mistake; }, resolve));
+assert.equal(told, mistake);
+await late;
+assert.equal(calls, 1);
 console.log("all is well");
 process.exit();

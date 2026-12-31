@@ -14,6 +14,13 @@ export class NmdbError extends Error {
   }
 }
 
+/** The function of the program failed, and not the connection. */
+class CallbackError extends Error {
+  constructor(cause) {
+    super("onAnswer failed", { cause });
+  }
+}
+
 export class Nmdb {
   #url;
   #token;
@@ -35,7 +42,7 @@ export class Nmdb {
 
   /**
    * Calls `onAnswer` with the answer, and again each time that it is another one. For an array of queries, it gets an array of answers.
-   * It connects again if the connection is lost. If a new try cannot help, it calls `onError` and ends. Returns a function that ends it.
+   * It connects again if the connection is lost. If a new try cannot help, or `onAnswer` throws, it calls `onError` and ends. Returns a function that ends it.
    */
   live(queries, onAnswer, onError = console.error) {
     const isOne = !Array.isArray(queries);
@@ -58,9 +65,15 @@ export class Nmdb {
           if (!(data.query in answers)) missing--;
           answers[data.query] = data.answer;
           wait = 500;
-          if (missing === 0 && !signal.aborted) onAnswers(answers);
+          if (missing > 0 || signal.aborted) continue;
+          try {
+            onAnswers(answers);
+          } catch (error) {
+            throw new CallbackError(error);
+          }
         }
       } catch (error) {
+        if (error instanceof CallbackError) throw error.cause;
         const canTryAgain = !(error instanceof NmdbError) || error.status >= 500 || error.status === 429;
         if (signal.aborted || !canTryAgain) throw error;
       }

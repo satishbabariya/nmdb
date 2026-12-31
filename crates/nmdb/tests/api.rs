@@ -1110,13 +1110,36 @@ fn hostile_queries() -> Result<()> {
     let mut database = people(&directory);
     let deep = |start: &str, end: &str, count: usize| format!("{}id == 1{}", start.repeat(count), end.repeat(count));
     for (start, end) in [("!", ""), ("id + ", ""), ("id == 1 AND (id == 2 OR (", "))"), ("best.", ""), ("friends.", "")] {
-        assert!(names(&database, &deep(start, end, 100), &[]).is_ok(), "{start}");
+        // The deepest that are possible, in a thread with a small stack.
+        let count = if end == "))" { 49 } else { 98 };
+        let (config, text) = (directory.config().class(person()), deep(start, end, count));
+        let run = move || names(&config.open()?, &text, &[]).map(drop);
+        let stack = if cfg!(debug_assertions) { 2 << 20 } else { 512 << 10 };
+        std::thread::Builder::new().stack_size(stack).spawn(run).unwrap().join().unwrap().unwrap();
         let error = names(&database, &deep(start, end, 100_000), &[]).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Query, "{start}");
     }
     // These are long, but not deep.
     assert_eq!(names(&database, &deep("(", ")", 100_000), &[])?, ["Ada"]);
     assert_eq!(names(&database, &deep("(", " AND id == 1)", 10_000), &[])?, ["Ada"]);
+
+    assert!(names(&database, &format!("id == 1 SORT({})", vec!["id ASC"; 32].join(", ")), &[]).is_ok());
+    assert_eq!(names(&database, &format!("id == 1 SORT({})", vec!["id ASC"; 33].join(", ")), &[]).unwrap_err().kind(), ErrorKind::Query);
+
+    // Each step to a person and back doubles the number of links.
+    database.write(|tx| {
+        for id in [1, 2] {
+            let best = tx.dynamic().find("Person", 3)?.unwrap().key();
+            tx.dynamic_mut().find_mut("Person", id)?.unwrap().set("best", best)?;
+        }
+        nmdb::Result::Ok(())
+    })?;
+    let there_and_back = |count| "best.@links.Person.best.".repeat(count);
+    assert_eq!(names(&database, &format!("{}age > 80", there_and_back(10)), &[])?.len(), 2);
+    for condition in ["age > 1000", "id == 1", "@count > 5", "name == 'Ada'"] {
+        let result = names(&database, &format!("{}{condition}", there_and_back(40)), &[]);
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::Query, "{condition}");
+    }
 
     database.write(|tx| tx.dynamic_mut().create_with_key("Person", 4)?.set("name", &*"a".repeat(1000)).map(drop))?;
     assert_eq!(names(&database, &format!("name LIKE '{}b'", "*a".repeat(400)), &[])?.len(), 0);

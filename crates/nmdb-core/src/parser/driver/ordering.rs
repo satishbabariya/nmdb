@@ -10,6 +10,14 @@ impl Driver<'_> {
         if clauses.is_empty() {
             return Ok(None);
         }
+        let count = |clause: &Clause| match clause {
+            Clause::Limit(_) => 0,
+            Clause::Distinct(paths) => paths.len(),
+            Clause::Sort(paths) => paths.len(),
+        };
+        if clauses.iter().map(count).sum::<usize>() > MAX_SORT {
+            return Err(error_text(QueryError::Query, b"The query sorts by too many properties"));
+        }
         let ordering = DescriptorOrdering::new();
         for clause in clauses {
             match clause {
@@ -31,6 +39,9 @@ impl Driver<'_> {
 
     /// The columns of a path. An error if there is no such property.
     fn columns(&self, path: &Path, clause: &[u8]) -> Result<ColumnPath> {
+        if path.items.len() > MAX_LINKS {
+            return Err(too_many_links());
+        }
         let mut columns = ColumnPath::new();
         let mut chain = LinkChain::new(self.base_table, None);
         for (ndx, item) in path.items.iter().enumerate() {

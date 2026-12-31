@@ -31,11 +31,16 @@
   const db = new Nmdb({ database, token });
   const get = (id) => document.getElementById(id);
   const show = (error) => (get("problem").textContent = error.message);
-  const write = (...changes) => db.write(...changes).then(() => show({ message: "" }), show);
+  /** Returns whether it was saved. */
+  const write = (...changes) => db.write(...changes).then(() => (show({ message: "" }), true), (error) => (show(error), false));
 
   function row(item) {
     const box = Object.assign(document.createElement("input"), { type: "checkbox", checked: item.isDone });
-    box.onchange = () => write({ update: "Item", value: { id: item.id, isDone: box.checked } });
+    box.onchange = async () => {
+      box.disabled = true;
+      if (!(await write({ update: "Item", value: { id: item.id, isDone: box.checked } }))) box.checked = item.isDone;
+      box.disabled = false;
+    };
     const name = Object.assign(document.createElement("span"), { textContent: item.name, className: item.isDone ? "done" : "" });
     const label = document.createElement("label");
     label.append(box, name);
@@ -44,11 +49,12 @@
     return li;
   }
 
-  get("add").onsubmit = (event) => {
+  get("add").onsubmit = async (event) => {
     event.preventDefault();
     const { name } = event.target.elements;
-    write({ insert: "Item", value: { id: crypto.randomUUID(), name: name.value, isDone: false, added: new Date() } });
-    name.value = "";
+    const text = name.value;
+    const isSaved = await write({ insert: "Item", value: { id: crypto.randomUUID(), name: text, isDone: false, added: new Date() } });
+    if (isSaved && name.value === text) name.value = "";
   };
   get("clear").onclick = () => write({ deleteWhere: "Item", where: "isDone == true" });
 

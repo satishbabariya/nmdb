@@ -119,6 +119,10 @@ pub(crate) fn invalid(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidArgument, message)
 }
 
+pub(crate) fn too_large() -> Error {
+    Error::new(ErrorKind::TooLarge, "The result is too large. A query can have a limit")
+}
+
 /// Takes the parts of a message from its start.
 #[derive(Clone)]
 pub struct Reader<'a>(&'a [u8]);
@@ -222,8 +226,7 @@ impl Message {
 
     /// A number of elements or bytes.
     pub fn len(&mut self, len: usize) -> Result<()> {
-        let too_large = |_| Error::new(ErrorKind::TooLarge, "The result is too large. A query can have a limit");
-        self.u32(len.try_into().map_err(too_large)?);
+        self.u32(len.try_into().map_err(|_| too_large())?);
         Ok(())
     }
 

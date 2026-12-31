@@ -525,4 +525,21 @@ fn an_answer_can_have_a_limit() {
     assert!(store.read(&query(request::ROWS, FOLDER, "", &[], 0, 1)).is_ok());
     assert_eq!(store.read(&query(request::ROWS, FOLDER, "", &[], 0, 2)).unwrap_err().kind, ErrorKind::TooLarge);
     assert!(store.read(&query(request::COUNT, FOLDER, "", &[], 0, 2)).is_ok());
+    assert!(store.read(&key_message(request::FIND, FOLDER, 1)).is_ok());
+
+    write(&store, &[put_folder(3, &"c".repeat(100))]).unwrap();
+    assert_eq!(store.read(&key_message(request::FIND, FOLDER, 3)).unwrap_err().kind, ErrorKind::TooLarge);
+    write(&store, &[key_message(command::DELETE, FOLDER, 3)]).unwrap();
+    // The live answers have the limit together. After an error, the same answer as before it is news again.
+    let count = query(request::COUNT, FOLDER, "", &[], 0, 9);
+    let (_, first) = watch(&store, &query(request::ROWS, FOLDER, "id == 1", &[], 0, 9));
+    let (_, second) = watch(&store, &count);
+    let (_, third) = watch(&store, &query(request::ROWS, FOLDER, "id == 2", &[], 0, 9));
+    let answer = first.recv_timeout(SOON).unwrap().unwrap();
+    assert_eq!(second.recv_timeout(SOON).unwrap().unwrap(), 2u64.to_le_bytes());
+    assert_eq!(third.recv_timeout(SOON).unwrap().unwrap_err().kind, ErrorKind::TooLarge);
+    write(&store, &[put_folder(1, &"a".repeat(150))]).unwrap();
+    assert_eq!(first.recv_timeout(SOON).unwrap().unwrap_err().kind, ErrorKind::TooLarge);
+    write(&store, &[put_folder(1, &"a".repeat(50))]).unwrap();
+    assert_eq!(first.recv_timeout(SOON).unwrap().unwrap(), answer);
 }

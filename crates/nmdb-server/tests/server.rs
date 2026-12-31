@@ -282,6 +282,7 @@ fn hostile_requests() {
         deep("related.", "", 8_000),
         deep("id + ", "", 12_000),
         deep("NOT ", "", 100_000),
+        format!("id == 1 SORT({})", vec!["folder.name ASC"; 1000].join(", ")),
     ] {
         let (status, answer) = ada.try_send("read", &json!({ "from": "Note", "where": text }).to_string()).unwrap();
         assert!(matches!(status, 200 | 400), "{answer}");
@@ -294,6 +295,12 @@ fn hostile_requests() {
     assert_eq!(ada.fails("read", serde_json::from_str(&format!("{}{}", "[".repeat(100), "]".repeat(100))).unwrap()).0, 400);
     assert_eq!(ada.try_send("read", &"[".repeat(1_000_000)).unwrap().0, 400);
     assert_eq!(ada.try_send("write", &" ".repeat(25 << 20)).map_or(413, |(status, _)| status), 413);
+
+    // Each answer to a live query is kept, so all of them have a limit.
+    ada.write(json!([{ "put": "Note", "value": note(2, &"b".repeat(8 << 20)) }]));
+    let query = json!({ "from": "Note", "key": 2 });
+    assert_eq!(ada.fails("live", json!({ "queries": vec![&query; 100] })), (400, "tooLarge".into()));
+    assert_eq!(ada.live(json!(vec![&query; 5])).take(5).count(), 5);
 
     // Names of databases are not paths.
     let admin = server.client("ada", &folder.run("token", &["--admin"]));
@@ -325,6 +332,7 @@ fn a_write_is_all_or_nothing() {
         (json!({ "update": "Note", "value": note(3, "") }), (404, "notFound")),
         (json!({ "insert": "Note", "value": { "id": 3 } }), (400, "invalidRequest")),
         (json!({ "insert": "Note", "value": { "id": 3, "title": 4 } }), (400, "invalidRequest")),
+        (json!({ "insert": "Note", "value": { "id": 3, "title": "", "ratio": 3.5e38 } }), (400, "invalidRequest")),
         (json!({ "insert": "Note", "value": { "id": 3, "title": "", "tilte": "" } }), (400, "invalidRequest")),
         (json!({ "insert": "Note", "value": { "id": 3, "title": "", "folder": "none" } }), (404, "notFound")),
         (json!({ "insert": "Note", "value": { "id": 3, "title": "", "related": [null] } }), (400, "invalidRequest")),
@@ -497,8 +505,8 @@ fn a_killed_server_loses_nothing() {
     let server = folder.serve();
     let ada = server.client("ada", &token);
     for ids in saved.chunks(500) {
-        let list: Vec<_> = ids.iter().map(ToString::to_string).collect();
-        assert_eq!(ada.count(&format!("id IN {{{}}}", list.join(","))), ids.len());
+        let list: Vec<_> = ids.iter().flat_map(|id| [id.to_string(), (id + 1).to_string()]).collect();
+        assert_eq!(ada.count(&format!("id IN {{{}}}", list.join(","))), list.len());
     }
     // Each write has two objects. One of them alone would be half of a write.
     assert_eq!(ada.count("title == 'a'"), ada.count("title == 'b'"));

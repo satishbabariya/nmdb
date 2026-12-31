@@ -47,9 +47,16 @@ struct Driver<'a> {
     depth: usize,
 }
 
-/// A query from the network must not use up the stack, which would end the program. C++ has no such limits.
-const MAX_DEPTH: usize = 500;
-const MAX_LINKS: usize = 500;
+/// A query from the network must not use up the stack, which would end the program. C++ has no such limits. They are for a thread with 512 KiB,
+/// and for one with 2 MiB in a build for debugging.
+const MAX_DEPTH: usize = 100;
+const MAX_LINKS: usize = 100;
+/// The properties in all `SORT` and `DISTINCT` of a query. Each of them needs time and memory for each object.
+const MAX_SORT: usize = 32;
+
+fn too_many_links() -> Error {
+    error_text(QueryError::Query, b"A path in the query has too many links")
+}
 
 fn too_deep() -> Error {
     error_text(QueryError::Query, b"The conditions of the query are too deep in each other")

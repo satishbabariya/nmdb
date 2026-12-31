@@ -48,7 +48,7 @@ impl<'a> Driver<'a> {
         let mut chain = LinkChain::new(self.base_table, quantifier);
         for (ndx, item) in path.items.iter().enumerate() {
             if chain.links.len() > MAX_LINKS {
-                return Err(error_text(QueryError::Query, b"A path in the query has too many links"));
+                return Err(too_many_links());
             }
             if let PathItem::Key(name) = item {
                 let name = self.mapping.translate(chain.current_table, name)?;

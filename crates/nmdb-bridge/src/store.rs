@@ -74,6 +74,7 @@ impl Store {
     }
 
     /// As [`open`](Self::open). A query fails if its answer gets larger than `max_answer` bytes, instead of using all the memory.
+    /// All answers of [`watch`](Self::watch) together have the same limit, because each is kept until the next.
     pub fn open_with_limit(message: &[u8], max_answer: usize) -> Result<Self> {
         let (path, config, mut classes) = schema::parse(message)?;
         classes.max_answer = max_answer;

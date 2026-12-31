@@ -14,7 +14,7 @@ use nmdb::{Changes, Database, ErrorKind, Watch};
 
 use crate::request;
 use crate::store::Shared;
-use crate::{Error, Result};
+use crate::Error;
 
 /// Gets each new answer to a request. It is called in the thread of the store, so it should not take long.
 pub type Deliver = Box<dyn FnMut(core::result::Result<&[u8], &Error>) + Send>;
@@ -30,19 +30,22 @@ struct Live {
     watch: Watch<Changes>,
     /// The watch does not see all changes that the answer can have.
     is_blind: bool,
-    answer: Vec<u8>,
+    /// The last one, or `None` if that was an error.
+    answer: Option<Vec<u8>>,
 }
+
+/// The answers that the lives keep, in bytes.
+#[derive(Default)]
+struct Kept(usize);
 
 impl Live {
     /// Delivers the first answer. `None` if that is an error, which stays the only answer then.
-    fn start(database: &Database, shared: &Shared, request: Vec<u8>, mut deliver: Deliver) -> Option<Self> {
-        let first = || -> Result<_> {
-            Ok((request::watch(database, &shared.classes, &request)?, request::read(database, &shared.classes, &request)?))
-        };
-        match first() {
-            Ok(((watch, is_blind), answer)) => {
-                deliver(Ok(&answer));
-                Some(Live { request, deliver, watch, is_blind, answer })
+    fn start(database: &Database, shared: &Shared, kept: &mut Kept, request: Vec<u8>, mut deliver: Deliver) -> Option<Self> {
+        match request::watch(database, &shared.classes, &request) {
+            Ok((watch, is_blind)) => {
+                let mut live = Live { request, deliver, watch, is_blind, answer: None };
+                live.answer(database, shared, kept);
+                live.answer.is_some().then_some(live)
             }
             Err(error) => {
                 deliver(Err(&error));
@@ -52,19 +55,34 @@ impl Live {
     }
 
     /// Delivers the answer if it is another one now.
-    fn update(&mut self, database: &Database, shared: &Shared) {
+    fn update(&mut self, database: &Database, shared: &Shared, kept: &mut Kept) {
         // The first element has no changes, but the data can be newer than the first answer.
-        if self.watch.changes().is_empty() && !self.is_blind {
-            return;
+        if !self.watch.changes().is_empty() || self.is_blind {
+            self.answer(database, shared, kept);
         }
-        match request::read(database, &shared.classes, &self.request) {
-            Ok(answer) if answer == self.answer => {}
-            Ok(answer) => {
-                self.answer = answer;
-                (self.deliver)(Ok(&self.answer));
+    }
+
+    fn answer(&mut self, database: &Database, shared: &Shared, kept: &mut Kept) {
+        let others = kept.0 - self.kept();
+        let answer = request::read(database, &shared.classes, &self.request).and_then(|answer| {
+            if others.saturating_add(answer.len()) > shared.classes.max_answer {
+                return Err(Error::new(ErrorKind::TooLarge, "The results of all live queries together are too large"));
             }
-            Err(error) => (self.deliver)(Err(&error)),
+            Ok(answer)
+        });
+        match answer {
+            Ok(answer) if self.answer.as_ref() == Some(&answer) => {}
+            Ok(answer) => (self.deliver)(Ok(self.answer.insert(answer))),
+            Err(error) => {
+                self.answer = None;
+                (self.deliver)(Err(&error));
+            }
         }
+        kept.0 = others + self.kept();
+    }
+
+    fn kept(&self) -> usize {
+        self.answer.as_ref().map_or(0, Vec::len)
     }
 }
 
@@ -81,6 +99,7 @@ pub(crate) fn run(mut database: Database, shared: &Shared, orders: &Receiver<Ord
     let waker = Waker::from(Arc::new(Unpark(thread::current())));
     let mut context = Context::from_waker(&waker);
     let mut lives: BTreeMap<u64, Live> = BTreeMap::new();
+    let mut kept = Kept::default();
     // The version of the database is newer than the published one, because there was an error between the two.
     let mut is_late = false;
     loop {
@@ -91,13 +110,13 @@ pub(crate) fn run(mut database: Database, shared: &Shared, orders: &Receiver<Ord
                     // Without memory for that, the first answer is of the older version, and the next one follows.
                     is_late = shared.publish(&mut database).is_err();
                     if !is_late {
-                        lives.values_mut().for_each(|live| live.update(&database, shared));
+                        lives.values_mut().for_each(|live| live.update(&database, shared, &mut kept));
                     }
-                    if let Some(live) = Live::start(&database, shared, request, deliver) {
+                    if let Some(live) = Live::start(&database, shared, &mut kept, request, deliver) {
                         lives.insert(id, live);
                     }
                 }
-                Ok(Order::Forget(id)) => drop(lives.remove(&id)),
+                Ok(Order::Forget(id)) => kept.0 -= lives.remove(&id).map_or(0, |live| live.kept()),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     let closed = Error::new(ErrorKind::NotAllowed, "The database is closed");
@@ -117,7 +136,7 @@ pub(crate) fn run(mut database: Database, shared: &Shared, orders: &Receiver<Ord
         };
         is_late = result.is_err();
         match result {
-            Ok(()) => lives.values_mut().for_each(|live| live.update(&database, shared)),
+            Ok(()) => lives.values_mut().for_each(|live| live.update(&database, shared, &mut kept)),
             // Such as when there is no memory left. The next try is later, or after an order.
             Err(_) => thread::park_timeout(Duration::from_secs(1)),
         }
