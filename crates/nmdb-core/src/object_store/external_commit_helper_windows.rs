@@ -54,7 +54,7 @@ impl DirectoryChange {
         Ok(DirectoryChange(handle))
     }
 
-    /// Waits for the next change. False if `stop` was signaled.
+    /// Waits for the next change. False if `stop` was signaled. There is an error if the directory is deleted.
     fn wait(&self, stop: &OwnedHandle) -> io::Result<bool> {
         let handles = [stop.as_raw_handle(), self.0];
         // SAFETY: both handles are open.
@@ -122,7 +122,8 @@ impl ExternalCommitHelper {
 
 /// The thread. An exception ends the process.
 fn listen(change: &DirectoryChange, stop: &OwnedHandle, on_change: &dyn Fn()) {
-    while change.wait(stop).expect("a thread can wait for a directory") {
+    // A program can delete the directory while the database is open. Then no other process can commit any more, and the thread ends.
+    while let Ok(true) = change.wait(stop) {
         if let Err(error) = attempt(on_change) {
             eprintln!("uncaught exception in notifier thread: {}", String::from_utf8_lossy(error.what()));
             error.throw() // Throws

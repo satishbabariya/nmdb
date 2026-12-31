@@ -1086,3 +1086,19 @@ fn the_path_can_be_long() -> Result<()> {
     assert_eq!(config.open()?.dynamic().all("Note")?.len()?, 1);
     Ok(())
 }
+
+/// The thread that waits for changes must not end the program then.
+#[test]
+fn the_directory_can_be_deleted_while_the_database_is_open() -> Result<()> {
+    let directory = Directory::new("deleted");
+    for i in 0..50 {
+        let directory = directory.0.join(i.to_string());
+        std::fs::create_dir(&directory).unwrap();
+        let mut database = Config::new(directory.join("a.nmdb")).class(Class::new("Note")).open()?;
+        database.write(|tx| tx.dynamic_mut().create("Note").map(drop))?;
+        // Windows can refuse to delete some of the files.
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(database.dynamic().all("Note")?.len()?, 1);
+    }
+    Ok(())
+}
