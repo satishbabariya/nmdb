@@ -1,6 +1,7 @@
 //! `ValueBase`: the values that an expression gives for one object (or for a run of objects).
 
 use crate::table::aggregates::{mixed_double, mixed_float};
+use crate::time_limit::{step, step_values};
 use crate::types::Mixed;
 
 /// `ValueBase`. The values are `Mixed`s, which can point to text in the file or in the expression that made them.
@@ -42,6 +43,7 @@ impl Values {
 
     /// `init(from_link_list, nb_values)`. Values that are kept from before stay; new ones are null.
     pub(crate) fn init(&mut self, from_list: bool, size: usize) {
+        step(size); // Throws
         self.from_list = from_list;
         self.sorted = false;
         self.values.resize(size, Mixed::NULL);
@@ -113,7 +115,10 @@ impl Values {
     /// values of different types can be equal.
     pub(crate) fn sort(&mut self) {
         if !self.sorted {
-            crate::std_sort::sort(&mut self.values, |a: &Mixed, b: &Mixed| crate::expr::less(a, b));
+            crate::std_sort::sort(&mut self.values, |a: &Mixed, b: &Mixed| {
+                step_values(a, b); // Throws
+                crate::expr::less(a, b)
+            });
             self.sorted = true;
         }
     }

@@ -12,6 +12,7 @@ use crate::lst::key::KeyE;
 use crate::col_key::{col_attrs, ATTR_COLLECTION, ATTR_DICTIONARY};
 use crate::mixed::compare;
 use crate::table::columns::{get_opposite_table, get_opposite_table_key};
+use crate::time_limit::step;
 use crate::types::{Mixed, ObjLink};
 
 const NULL_KEY: i64 = -1;
@@ -82,6 +83,7 @@ impl LinksTo {
     fn matches_links(&self, links: &BTree<KeyE>) -> bool {
         if self.is_equal {
             // A list or set of links has no null.
+            step(self.keys.len()); // Throws
             self.keys.iter().any(|&key| key != NULL_KEY && links.find(key).is_some())
         } else {
             (0..links.len()).any(|ndx| links.get(ndx) != self.keys[0])
@@ -91,6 +93,7 @@ impl LinksTo {
     fn matches_values(&self, values: &BTree<MixE>, table: u32) -> bool {
         let link = |key| if key == NULL_KEY { Mixed::NULL } else { Mixed::from_link(ObjLink { key, table }) };
         if self.is_equal {
+            step(self.keys.len()); // Throws
             return self.keys.iter().any(|&key| values.find(link(key)).is_some()); // Throws
         }
         let link = link(self.keys[0]);
@@ -115,6 +118,7 @@ impl Condition for LinksTo {
     }
 
     fn find_first(&mut self, base: &Base, cluster: &Cluster, rows: Range<usize>) -> Option<usize> {
+        step(self.keys.len()); // Throws
         match &self.leaf {
             Leaf::Links(links) if self.is_equal => {
                 // As in C++, the first key that is found counts, not the first row.

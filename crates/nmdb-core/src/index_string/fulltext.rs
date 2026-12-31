@@ -9,6 +9,7 @@ use crate::error_codes::code;
 use crate::leaf::Leaf;
 use crate::lst::Lst;
 use crate::throw::{throw, throw_invalid_argument, Class};
+use crate::time_limit::step;
 use crate::tokenizer::{all_tokens, SearchTokens};
 use crate::types::Mixed;
 
@@ -114,7 +115,8 @@ impl StringIndex {
 
 /// `intersect(result, keys)`: keeps only the keys that are also in `keys`, which are in order. If there are none yet, it takes
 /// them all.
-fn intersect(result: &mut Vec<i64>, mut keys: impl Iterator<Item = i64>) {
+fn intersect(result: &mut Vec<i64>, mut keys: impl ExactSizeIterator<Item = i64>) {
+    step(keys.len()); // Throws
     if result.is_empty() {
         result.extend(keys);
         return;
@@ -158,6 +160,7 @@ impl StringIndex {
             result = self.column.get().all_keys(); // Throws
         }
         for token in &includes {
+            step(result.len()); // Throws
             if let Some(prefix) = token.strip_suffix(b"*") {
                 intersect(&mut result, self.find_prefix(prefix).into_iter());
             } else {
@@ -178,6 +181,7 @@ impl StringIndex {
         }
 
         for token in &excludes {
+            step(result.len()); // Throws
             if token.ends_with(b"*") {
                 throw_exclude_by_prefix();
             }

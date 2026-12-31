@@ -21,6 +21,7 @@ use crate::table::aggregates::{self as agg, Extreme};
 use crate::table::misc::get_logger;
 use crate::table::{Table, TableVersions};
 use crate::table_view::{DescriptorOrdering, TableView};
+use crate::time_limit::step;
 use crate::types::Mixed;
 
 const NULL_KEY: i64 = -1;
@@ -89,6 +90,7 @@ impl Query {
         let column = state.column();
         if let Some(list) = self.list() {
             for ndx in 0..list.len() {
+                step(1); // Throws
                 let object = list.object(ndx); // Throws
                 let is_match = (column.is_none() || object.is_valid()) && conditions.matches_object(&object); // Throws
                 if is_match && !state.match_object(object.key, value(&object, column)) {
@@ -101,6 +103,7 @@ impl Query {
                 return;
             }
             for ndx in 0..len {
+                step(1); // Throws
                 let key = conditions.indexed_key(found, ndx);
                 let goes_on = if column.is_none() && conditions.active() == 0 {
                     state.match_object(key, Mixed::NULL)
@@ -115,6 +118,7 @@ impl Query {
         } else {
             // Throws
             clusters.traverse(|cluster| {
+                step(cluster.len()); // Throws
                 conditions.set_cluster(cluster); // Throws
                 state.set_cluster(cluster); // Throws
                 conditions.aggregate(cluster, state); // Throws

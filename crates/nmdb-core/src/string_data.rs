@@ -15,6 +15,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::time_limit::step_bytes;
+
 /// `matchlike<has_alternate_pattern>` from the anonymous namespace: `*` matches any
 /// bytes and `?` one character. `alternate` is the pattern in the other case.
 pub(crate) fn like(text: &[u8], pattern: &[u8], alternate: Option<&[u8]>) -> bool {
@@ -51,6 +53,7 @@ pub(crate) fn like(text: &[u8], pattern: &[u8], alternate: Option<&[u8]>) -> boo
 
         // No match: let the last `*` take one more byte.
         let Some((after_text, after_pattern)) = &mut last_star else { return false };
+        step_bytes(p1 - *after_text); // Throws
         if p1 == text.len() {
             return false;
         }

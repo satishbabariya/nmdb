@@ -117,6 +117,7 @@ pub(crate) mod column_binary;
 pub(crate) mod global_key;
 mod error;
 pub(crate) mod error_codes;
+pub(crate) mod time_limit;
 #[cfg(not(test))]
 mod throw;
 #[cfg(not(test))]

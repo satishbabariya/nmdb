@@ -9,6 +9,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::string_data::like;
+use crate::time_limit::step_bytes;
 
 static LENGTHS: [u8; 256] = [
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -174,8 +175,11 @@ fn find_by(
 ) -> bool {
     let Some(mut last) = len.checked_sub(1) else { return true };
     while let Some(&c) = text.get(last) {
-        if ends_with(c) && is_match(&text[last - (len - 1)..=last]) {
-            return true;
+        if ends_with(c) {
+            step_bytes(len); // Throws
+            if is_match(&text[last - (len - 1)..=last]) {
+                return true;
+            }
         }
         last += match table[usize::from(c)] {
             0 => len,

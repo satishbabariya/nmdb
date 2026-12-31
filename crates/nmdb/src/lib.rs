@@ -130,7 +130,7 @@
 pub use nmdb_core::api::typed::*;
 pub use nmdb_core::api::{
     Changed, Changes, Config, Database, Decimal, Error, ErrorKind, Frozen, KeyChanges, Migration, ObjectChanges,
-    Result, Transaction, View, Watch,
+    Result, Transaction, View, Watch, with_time_limit,
 };
 /// Makes a class of objects of a struct.
 ///

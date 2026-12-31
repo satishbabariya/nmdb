@@ -5,6 +5,7 @@ use super::*;
 use crate::error::{Error, OrThrow};
 use crate::geospatial::{read_point, GeoRegion, Geospatial};
 use crate::throw::Class as ErrorClass;
+use crate::time_limit::step;
 use crate::to_string::format;
 use crate::types::Printable;
 
@@ -80,6 +81,7 @@ impl GeoWithinCompare {
     /// Whether the object at `key` of the target table has a point in the region.
     fn contains(&self, key: i64) -> bool {
         let target = self.link_map.target_table();
+        step(16); // Throws
         let obj = table_of(&target).clusters.get(key); // Throws
         let point = read_point(&obj, self.type_col, self.coords_col); // Throws
         self.region.contains(point)

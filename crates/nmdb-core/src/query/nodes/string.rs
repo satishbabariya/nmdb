@@ -11,6 +11,7 @@ use crate::error::Error;
 use crate::needles::{Needles, Text};
 use crate::table::index::is_enumerated;
 use crate::throw::{format, Class};
+use crate::time_limit::step_bytes;
 use crate::types::{data_type, Mixed, Printable};
 use crate::unicode::Folded;
 
@@ -218,6 +219,7 @@ impl Condition for OneOf {
         if let Some(evaluator) = &mut self.evaluator {
             evaluator.search(cluster, rows)
         } else if self.needles.is_empty() {
+            step_bytes(self.text.as_ref().map_or(0, |text| text.len())); // Throws
             self.leaf.find_equal(rows, self.text.as_deref())
         } else {
             self.leaf.find(rows, |value| self.needles.contains_text(value))
