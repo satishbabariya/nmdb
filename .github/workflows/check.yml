@@ -76,6 +76,8 @@ jobs:
       - name: Start the emulator
         run: |
           sudo chmod 666 /dev/kvm
+          export ANDROID_AVD_HOME=$HOME/.android/avd
+          mkdir -p "$ANDROID_AVD_HOME"
           export PATH=$ANDROID_HOME/cmdline-tools/latest/bin:$PATH
           (yes || true) | sdkmanager --install "$IMAGE" emulator platform-tools > /dev/null
           echo no | avdmanager create avd --name phone --package "$IMAGE"
@@ -84,7 +86,7 @@ jobs:
           timeout 300 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
       - run: cargo test --release --target "$TARGET" -p nmdb-core -p nmdb --lib --test api --test processes --no-fail-fast
       - if: failure()
-        run: cat "$RUNNER_TEMP/emulator.txt"; adb logcat -d -b crash | tail -100
+        run: cat "$RUNNER_TEMP/emulator.txt"; timeout 20 adb logcat -d -b crash | tail -100
 
   # The same tests in the simulator of an iPhone.
   ios:
