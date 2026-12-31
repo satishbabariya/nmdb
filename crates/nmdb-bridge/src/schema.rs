@@ -6,7 +6,7 @@ use nmdb::dynamic::{Class, Property, Type};
 use nmdb::Config;
 
 use crate::wire::{collection, flag, invalid, kind, tag, Reader};
-use crate::Result;
+use crate::{Limits, Result};
 
 /// What a property has, or each element of its collection.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,8 +53,7 @@ impl Declared {
 
 pub(crate) struct Classes {
     pub all: Vec<Declared>,
-    /// The bytes that an answer can have, and all answers together that the live requests keep.
-    pub max_answer: usize,
+    pub limits: Limits,
 }
 
 impl Classes {
@@ -171,7 +170,7 @@ pub(crate) fn parse(message: &[u8]) -> Result<(PathBuf, Config, Classes)> {
     if !renamed.is_empty() {
         config = with_renamed(config, renamed);
     }
-    Ok((path, config, Classes { all: classes, max_answer: usize::MAX }))
+    Ok((path, config, Classes { all: classes, limits: Limits::default() }))
 }
 
 fn type_of(number: u8, target: &str) -> Result<Type> {

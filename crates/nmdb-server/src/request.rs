@@ -2,13 +2,13 @@
 
 use axum::http::StatusCode;
 use nmdb_bridge::wire::{command, request, Message, Reader};
-use nmdb_bridge::Writer;
+use nmdb_bridge::{Answer, Writer};
 use serde::Deserialize;
 use serde_json::{json, Map, Value as Json};
 
 use crate::classes::{Classes, Kind};
 use crate::error::{Error, Result};
-use crate::values::{argument_from_json, changed_object, key_from_json, object_from_json, object_to_json, to_json};
+use crate::values::{argument_from_json, changed_object, key_from_json, list_to_json, object_from_json, object_to_json, to_json};
 
 const DEFAULT_LIMIT: u32 = 1000;
 const MAX_LIMIT: u32 = 10_000;
@@ -144,22 +144,33 @@ fn add_query(message: &mut Message, class: u16, text: &str, arguments: &[Json], 
 }
 
 impl Shape {
-    pub fn to_json(&self, classes: &Classes, answer: &[u8]) -> Result<Json> {
+    /// Adds what the client gets to a text.
+    pub fn to_json(&self, text: &mut Answer, classes: &Classes, answer: &[u8]) -> Result<()> {
         let mut reader = Reader::new(answer);
-        Ok(match *self {
+        match *self {
             Shape::Rows { class, limit } => {
                 let found = reader.u32()? as usize;
-                let row = |_| object_to_json(&mut reader, classes, &classes.all[class]);
-                json!({ "rows": (0..found.min(limit)).map(row).collect::<Result<Vec<_>>>()?, "more": found > limit })
+                text.add(b"{\"rows\":")?;
+                list_to_json(text, b"[]", 0..found.min(limit), |text, _| object_to_json(text, &mut reader, classes, &classes.all[class]))?;
+                text.add(format!(",\"more\":{}}}", found > limit).as_bytes())?;
             }
-            Shape::Row { class } => match reader.u32()? {
-                0 => json!({ "row": null }),
-                _ => json!({ "row": object_to_json(&mut reader, classes, &classes.all[class])? }),
-            },
-            Shape::Count => json!({ "count": reader.u64()? }),
-            // The answer is never a link or a part.
-            Shape::Value => json!({ "value": to_json(&mut reader, classes, Kind::Simple(0))? }),
-        })
+            Shape::Row { class } => {
+                text.add(b"{\"row\":")?;
+                match reader.u32()? {
+                    0 => text.add(b"null")?,
+                    _ => object_to_json(text, &mut reader, classes, &classes.all[class])?,
+                }
+                text.add(b"}")?;
+            }
+            Shape::Count => text.add(format!("{{\"count\":{}}}", reader.u64()?).as_bytes())?,
+            Shape::Value => {
+                text.add(b"{\"value\":")?;
+                // The answer is never a link or a part.
+                to_json(text, &mut reader, classes, Kind::Simple(0))?;
+                text.add(b"}")?;
+            }
+        }
+        Ok(())
     }
 }
 

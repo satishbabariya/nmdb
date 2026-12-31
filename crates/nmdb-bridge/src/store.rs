@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use nmdb::dynamic::ObjectMut;
 use nmdb::{Config, Database, ErrorKind, Frozen, Transaction};
@@ -15,7 +16,35 @@ use crate::live::{self, Deliver, Order};
 use crate::request::{self, Query};
 use crate::schema::{self, Classes};
 use crate::wire::{command, invalid, Message, Reader};
-use crate::{Error, Result};
+use crate::{Answer, Error, Memory, Result};
+
+/// What a [`Store`] can use for a request, if whoever sends it can be a stranger.
+#[derive(Clone)]
+pub struct Limits {
+    /// The bytes of an answer. All answers of [`Store::watch`] together have the same limit, because each is kept until the next.
+    pub max_answer: usize,
+    /// The time for a read, for all of a write except for saving it, and for each answer of [`Store::watch`]
+    pub max_time: Option<Duration>,
+    /// What all answers together can use, as long as they are there
+    pub memory: Arc<Memory>,
+}
+
+impl Default for Limits {
+    /// No limits
+    fn default() -> Self {
+        Limits { max_answer: usize::MAX, max_time: None, memory: Memory::new(usize::MAX) }
+    }
+}
+
+impl Limits {
+    /// Runs `body`, whose queries fail if it takes too long.
+    pub(crate) fn in_time<R>(&self, body: impl FnOnce() -> R) -> R {
+        match self.max_time {
+            Some(time) => nmdb::with_time_limit(time, body),
+            None => body(),
+        }
+    }
+}
 
 /// An open database for all threads of a program.
 pub struct Store {
@@ -37,14 +66,15 @@ pub(crate) struct Shared {
 
 impl Shared {
     /// Goes to the newest version, and makes it the one that reads use.
-    pub fn publish(&self, database: &mut Database) -> Result<()> {
+    /// True if that was a newer one for `database`.
+    pub fn publish(&self, database: &mut Database) -> Result<bool> {
         // With the lock, no other thread can publish an older version after this one.
         let mut newest = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
-        database.refresh()?;
+        let is_new = database.refresh()?;
         let old = newest.replace(Arc::new(database.freeze()?));
         drop(newest);
         drop(old);
-        Ok(())
+        Ok(is_new)
     }
 
     fn newest(&self) -> Arc<Frozen> {
@@ -70,14 +100,13 @@ impl Drop for Writing {
 impl Store {
     /// Opens a database. [`wire`](crate::wire) has the format of the message.
     pub fn open(message: &[u8]) -> Result<Self> {
-        Self::open_with_limit(message, usize::MAX)
+        Self::open_with_limits(message, Limits::default())
     }
 
-    /// As [`open`](Self::open). A query fails if its answer gets larger than `max_answer` bytes, instead of using all the memory.
-    /// All answers of [`watch`](Self::watch) together have the same limit, because each is kept until the next.
-    pub fn open_with_limit(message: &[u8], max_answer: usize) -> Result<Self> {
+    /// As [`open`](Self::open). A request fails if it needs more than the limits.
+    pub fn open_with_limits(message: &[u8], limits: Limits) -> Result<Self> {
         let (path, config, mut classes) = schema::parse(message)?;
-        classes.max_answer = max_answer;
+        classes.limits = limits;
         let shared = Arc::new(Shared { classes, newest: Mutex::default() });
         let (orders, received) = channel();
         let (opened, result) = channel();
@@ -112,8 +141,9 @@ impl Store {
     }
 
     /// Answers a request with the newest version.
-    pub fn read(&self, request: &[u8]) -> Result<Vec<u8>> {
-        request::read(&self.shared.newest(), &self.shared.classes, request)
+    pub fn read(&self, request: &[u8]) -> Result<Answer> {
+        let classes = &self.shared.classes;
+        classes.limits.in_time(|| request::read(&self.shared.newest(), classes, request))
     }
 
     /// Runs `body` in a transaction, which is saved if `body` returns `Ok`. All reads after this have the changes.
@@ -127,8 +157,11 @@ impl Store {
         let _writing = Writing;
         let mut database = self.config.open().map_err(Error::from)?;
         let mut transaction = database.begin().map_err(Error::from)?;
-        let mut writer = Writer { transaction: &mut transaction, classes: &self.shared.classes, broken: None };
-        body(&mut writer)?;
+        let classes = &self.shared.classes;
+        // A time that is too long for the clock is no limit.
+        let end = classes.limits.max_time.and_then(|time| Instant::now().checked_add(time));
+        let mut writer = Writer { transaction: &mut transaction, classes, broken: None, end };
+        classes.limits.in_time(|| body(&mut writer))?;
         if let Some(error) = writer.broken {
             return Err(error.into());
         }
@@ -179,16 +212,28 @@ pub struct Writer<'t, 'd> {
     classes: &'t Classes,
     /// Why an object has only a part of its new values. It must not be saved, also if the program goes on after the error.
     broken: Option<Error>,
+    /// When the time for the transaction is over
+    end: Option<Instant>,
 }
 
 impl Writer<'_, '_> {
+    /// Only queries look at the time themselves, but many small changes can take long too.
+    fn check_time(&self) -> Result<()> {
+        match self.end {
+            Some(end) if Instant::now() >= end => Err(Error::new(ErrorKind::TimedOut, "The changes take too long")),
+            _ => Ok(()),
+        }
+    }
+
     /// Answers a request with the changes so far.
-    pub fn read(&self, request: &[u8]) -> Result<Vec<u8>> {
+    pub fn read(&self, request: &[u8]) -> Result<Answer> {
+        self.check_time()?;
         request::read(self.transaction, self.classes, request)
     }
 
     /// Runs a command.
     pub fn apply(&mut self, message: &[u8]) -> Result<Vec<u8>> {
+        self.check_time()?;
         let mut reader = Reader::new(message);
         let mut answer = Message::default();
         match reader.u8()? {
@@ -232,7 +277,10 @@ impl Writer<'_, '_> {
                 let class = &query.declared(self.classes)?.name;
                 let (text, arguments) = query.for_engine()?;
                 let text = if text.is_empty() { "TRUEPREDICATE" } else { &text };
-                answer.u64(self.transaction.dynamic_mut().delete_where(class, text, arguments)? as u64);
+                let deleted = self.transaction.dynamic_mut().delete_where(class, text, arguments).map_err(Error::from);
+                // It can have deleted a part of the objects.
+                self.broken = self.broken.take().or(deleted.as_ref().err().cloned());
+                answer.u64(deleted? as u64);
             }
             other => return Err(invalid(format!("There is no command with the number {other}"))),
         }
