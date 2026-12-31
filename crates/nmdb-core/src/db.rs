@@ -19,7 +19,6 @@ use core::cell::{Cell, OnceCell};
 use core::ffi::CStr;
 use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
 use std::sync::{Arc, OnceLock, PoisonError, Weak};
 
 use crate::alloc::AllocRef;
@@ -55,14 +54,6 @@ pub(crate) use async_helper::OpenSettings;
 const DB_CPP: &str = cpp_file!("/db.cpp");
 const DB_HPP: &str = cpp_file!("/db.hpp");
 
-/// `CLOCK_MONOTONIC` in nanoseconds, which is what `steady_clock` reads.
-pub(crate) fn monotonic_nanos() -> i64 {
-    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: the struct is writable; this clock always exists.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
-    time.tv_sec.wrapping_mul(1_000_000_000).wrapping_add(time.tv_nsec)
-}
-
 /// A time in nanoseconds, to measure how long something takes.
 #[repr(transparent)]
 #[derive(Clone, Copy)]
@@ -73,7 +64,7 @@ impl Instant {
 
     /// `std::chrono::steady_clock::now()`
     pub(crate) fn now() -> Self {
-        Instant(monotonic_nanos())
+        Instant(crate::time::monotonic_nanos())
     }
 
     /// The microseconds from this time to `end`, for a message.
@@ -395,6 +386,11 @@ pub(crate) fn note_file_path(path: &[u8]) -> Vec<u8> {
     [path, CoreFile::Note.suffix()].concat()
 }
 
+/// `get_core_file(path, Management)`: the directory for other files of the database.
+pub(crate) fn management_path(path: &[u8]) -> Vec<u8> {
+    CoreFile::Management.path(path)
+}
+
 /// `void DB::delete_files(const std::string& base_path, bool* did_delete, bool delete_lockfile)`
 pub fn db_delete_files(base_path: &[u8], did_delete: Option<&mut bool>, delete_lockfile: bool) -> Result<(), Error> {
     let deleted = file_try_remove(&CoreFile::Storage.path(base_path))?;
@@ -425,5 +421,5 @@ pub(crate) fn call_with_lock(database_path: &[u8], callback: impl FnOnce(&[u8]) 
 /// `DBOptions::get_sys_tmp_dir()`: `$TMPDIR`, or nothing.
 pub(crate) fn sys_tmp_dir() -> &'static [u8] {
     static DIR: OnceLock<OsString> = OnceLock::new();
-    DIR.get_or_init(|| std::env::var_os("TMPDIR").unwrap_or_default()).as_bytes()
+    DIR.get_or_init(|| std::env::var_os("TMPDIR").unwrap_or_default()).as_encoded_bytes()
 }

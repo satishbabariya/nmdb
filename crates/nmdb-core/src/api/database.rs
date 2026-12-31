@@ -3,7 +3,6 @@
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -172,7 +171,7 @@ impl Database {
     /// database does not count. Fails if there is a file at `path`.
     pub fn write_copy(&self, path: impl AsRef<Path>, key: Option<[u8; 64]>) -> Result<()> {
         let path = path.as_ref();
-        let bytes = path.as_os_str().as_bytes();
+        let bytes = path.as_os_str().as_encoded_bytes();
         if bytes.contains(&0) {
             return Err(Error::new(code::InvalidArgument, format!("The path {path:?} has a zero byte")));
         }

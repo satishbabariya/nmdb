@@ -12,22 +12,15 @@
 use crate::error::{Error, OrThrow};
 use crate::file::Access;
 use crate::throw::{format, Class};
-use core::ptr::null_mut;
-use std::os::fd::AsRawFd;
-
-use libc::{MAP_ANON, MAP_FAILED, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE};
 
 use crate::abi::layout as L;
 use crate::encrypted_file_mapping::EncryptedFileMapping;
-use crate::file::page_size;
+use crate::file::{errno_of, page_size};
+use crate::system::{errno, Memory};
 use crate::types::Printable;
 
-pub(crate) fn errno() -> i32 {
-    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
-}
-
 fn is_mmap_memory_error(err: i32) -> bool {
-    err == libc::EAGAIN || err == libc::EMFILE || err == libc::ENOMEM
+    err == errno::EAGAIN || err == errno::EMFILE || err == errno::ENOMEM
 }
 
 // --- messages --------------------------------------------------------------------
@@ -71,47 +64,16 @@ pub fn round_up_to_page_size(size: usize) -> usize {
     size.wrapping_add(page_size).wrapping_sub(1) & !page_size.wrapping_sub(1)
 }
 
-/// The protection for a `File::AccessMode`.
-fn protection(access: Access) -> i32 {
-    if access == Access::ReadWrite {
-        PROT_READ | PROT_WRITE
-    } else {
-        PROT_READ
-    }
-}
-
-/// Pages of memory that this owns. It only gives away their address: who uses that must know that the pages are there, and what
-/// others do with them.
-pub(crate) struct Region {
-    /// The start of a page.
-    addr: *mut u8,
-    size: usize,
-}
-
-/// `munmap()`. It can only fail for a wrong address.
-impl Drop for Region {
-    fn drop(&mut self) {
-        // SAFETY: this owns the pages, which are not used again.
-        let result = unsafe { libc::munmap(self.addr.cast(), self.size) };
-        debug_assert_eq!(result, 0);
-    }
-}
-
-/// `mmap` with a new address. Gives the `errno` if that fails.
-fn new_region(size: usize, protection: i32, flags: i32, fd: i32, offset: i64) -> Result<Region, i32> {
-    // SAFETY: a new mapping affects no other memory.
-    let addr = unsafe { libc::mmap(null_mut(), size, protection, flags, fd, offset) };
-    if addr == MAP_FAILED {
-        return Err(errno());
-    }
-    Ok(Region { addr: addr.cast(), size })
-}
+/// Pages of memory that this owns, with the errors of C++. It only gives away their address: who uses that must know that the pages
+/// are there, and what others do with them.
+pub(crate) struct Region(Memory);
 
 impl Region {
     /// `mmap(file, size, offset, mapping)` for a file that is not encrypted: a part of a file, which is shared with others that map
     /// it. `offset` must be the start of a page.
     pub(crate) fn of_file(file: &std::fs::File, access: Access, size: usize, offset: u64) -> Result<Self, Error> {
-        new_region(size, protection(access), MAP_SHARED, file.as_raw_fd(), offset as i64).map_err(|err| {
+        Memory::of_file(file, access == Access::ReadWrite, size, offset).map(Region).map_err(|error| {
+            let err = errno_of(&error);
             let (size, offset) = (Printable::uint(size as u64), Printable::uint(offset));
             if is_mmap_memory_error(err) {
                 let message = error_message(err);
@@ -124,7 +86,8 @@ impl Region {
 
     /// `mmap_anon(size)`: memory with zeros, which belongs to no file.
     pub(crate) fn anonymous(size: usize) -> Result<Self, Error> {
-        new_region(size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0).map_err(|err| {
+        Memory::anonymous(size).map(Region).map_err(|error| {
+            let err = errno_of(&error);
             if is_mmap_memory_error(err) {
                 let message = error_message(err);
                 let values = [Printable::bytes(&message), Printable::uint(size as u64)];
@@ -137,64 +100,34 @@ impl Region {
 
     /// Addresses without memory. [`map_file`](Self::map_file) or [`map_anonymous`](Self::map_anonymous) makes it usable.
     pub(crate) fn reserved(size: usize) -> Option<Self> {
-        new_region(size, libc::PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0).ok()
+        Memory::reserved(size).map(Region).ok()
     }
 
     pub(crate) fn addr(&self) -> *mut u8 {
-        self.addr
+        self.0.addr()
     }
 
-    /// Maps something in place of the pages from `start` on. Returns whether that worked.
-    ///
-    /// # Safety
-    /// Nothing may use these pages yet.
-    unsafe fn replace(&self, start: usize, size: usize, protection: i32, flags: i32, fd: i32, offset: i64) -> bool {
-        // The end of a file, and so the start of what comes next, can be in a page.
-        if !start.is_multiple_of(page_size()) || start > self.size || size > self.size - start {
-            return false;
-        }
-        let addr = self.addr.wrapping_add(start).cast();
-        // SAFETY: this owns the pages, and nothing uses them.
-        unsafe { libc::mmap(addr, size, protection, flags | MAP_FIXED, fd, offset) == addr }
-    }
-
-    /// `mmap_fixed(fd, addr + start, size, access, offset)`: a part of a file. Returns whether that worked.
-    ///
-    /// # Safety
-    /// Nothing may use these pages yet.
-    pub(crate) unsafe fn map_file(
-        &self,
-        start: usize,
-        size: usize,
-        file: &std::fs::File,
-        access: Access,
-        offset: u64,
-    ) -> bool {
-        // SAFETY: same contract.
-        unsafe { self.replace(start, size, protection(access), MAP_SHARED, file.as_raw_fd(), offset as i64) }
+    /// `mmap_fixed(fd, addr + start, size, access, offset)`: a part of a file in place of the first reserved pages, which must start at
+    /// `start`. Returns whether that worked.
+    pub(crate) fn map_file(&self, start: usize, size: usize, file: &std::fs::File, access: Access, offset: u64) -> bool {
+        self.0.map_file(start, size, file, access == Access::ReadWrite, offset)
     }
 
     /// As [`map_file`](Self::map_file), but with zeros that belong to no file.
-    ///
-    /// # Safety
-    /// Nothing may use these pages yet.
-    pub(crate) unsafe fn map_anonymous(&self, start: usize, size: usize) -> bool {
-        // SAFETY: same contract.
-        unsafe { self.replace(start, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0) }
+    pub(crate) fn map_anonymous(&self, start: usize, size: usize) -> bool {
+        self.0.map_anonymous(start, size)
     }
 
     /// `msync(fd, addr, size)`: waits until the first `size` bytes are in the file. Tries again after a signal, at most 1000 times.
     pub(crate) fn sync(&self, size: usize) -> Result<(), Error> {
-        assert!(size <= self.size);
         let mut retries_left = 1000;
-        // SAFETY: this owns the pages.
-        while unsafe { libc::msync(self.addr.cast(), size, libc::MS_SYNC) } != 0 {
-            let err = errno();
+        while let Err(error) = self.0.sync(size) {
+            let err = errno_of(&error);
             if retries_left == 0 {
                 return Err(std_system_error(err, b"msync() retries exhausted"));
             }
             retries_left -= 1;
-            if err != libc::EINTR {
+            if err != errno::EINTR {
                 return Err(std_system_error(err, b"msync() failed"));
             }
         }

@@ -286,7 +286,7 @@ impl Cryptor {
             return Ok(ReadResult::Success);
         }
 
-        let now = crate::db::monotonic_nanos;
+        let now = crate::time::monotonic_nanos;
         let start = now();
         let mut retry_count = 0usize;
         let mut last = None;

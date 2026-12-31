@@ -5,7 +5,7 @@ nmdb is a database for apps, written in Rust. It keeps objects, links between th
 The guide is in [`crates/nmdb`](crates/nmdb), and [`examples/notes`](examples/notes) is a whole program that uses it: notes in the terminal and in
 the browser.
 
-**It is not finished.** The API will change, and it is not on crates.io. It runs on Linux and macOS, and builds for iOS and
+**It is not finished.** The API will change, and it is not on crates.io. It runs on Linux, macOS, Windows, iOS and
 Android.
 
 - **A Rust struct is a class of objects, and a closure is a condition of a query.** The compiler finds a wrong name or type in either.

@@ -34,9 +34,15 @@ fn main() {
     let plain = fs::read(path("plain")).unwrap();
 
     refuse("a missing directory", &config(path("missing/database")), "parent directory does not exist");
-    refuse("a file as the directory", &config(path("plain/database")), "not a directory");
+    // Windows has no error of its own for this, and other words for the next one.
+    let (no_directory, is_directory) = if cfg!(windows) {
+        ("parent directory does not exist", "denied")
+    } else {
+        ("not a directory", "Is a directory")
+    };
+    refuse("a file as the directory", &config(path("plain/database")), no_directory);
     fs::create_dir(path("directory")).unwrap();
-    refuse("a directory", &config(path("directory")), "Is a directory");
+    refuse("a directory", &config(path("directory")), is_directory);
 
     refuse("another key", &config(path("secret")).encryption_key(other_key), "decryption failed");
     refuse("no key", &config(path("secret")), "invalid mnemonic");

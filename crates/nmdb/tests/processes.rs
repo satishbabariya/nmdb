@@ -1,7 +1,5 @@
 //! Many processes with one database, some of which are killed at any moment.
 
-use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -124,8 +122,14 @@ fn killed_writers_of_an_encrypted_file() -> Result<()> {
 
 /// A process that was killed in the last part of a commit left the lock file like this: the byte at 3 says that the list of versions
 /// was changing, and the number of the latest version, at 16, is still the old one.
+///
+/// Windows lets nobody else change a file that is locked.
+#[cfg(unix)]
 #[test]
 fn the_next_writer_completes_the_commit_of_a_dead_one() -> Result<()> {
+    use std::fs::OpenOptions;
+    use std::io::{Read, Seek, SeekFrom, Write};
+
     let directory: PathBuf = std::env::temp_dir().join(format!("nmdb-processes-{}-dead", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("test.nmdb");

@@ -50,7 +50,7 @@ It is not on crates.io. Until it is, name the repository:
 nmdb = { git = "https://github.com/satishbabariya/nmdb" }
 ```
 
-It runs on Linux and macOS, and builds for iOS and Android. It needs no C or C++ library but that of the system.
+It runs on Linux, macOS, Windows (10, version 1803, or later), iOS and Android. It needs no C or C++ library but that of the system.
 
 - **Open a database where you need it,** such as for each request of a server. A database is for one thread, and opening it takes microseconds
   if another one has the file open. The file cannot use the space of the version that an open database shows, so call `refresh` in one that
