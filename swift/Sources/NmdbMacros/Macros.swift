@@ -32,7 +32,16 @@ public struct MarkerMacro: PeerMacro {
     }
 }
 
-public struct ModelMacro: ExtensionMacro {
+public struct ModelMacro: MemberMacro, ExtensionMacro {
+    public static func expansion(
+        of node: AttributeSyntax,
+        providingMembersOf declaration: some DeclGroupSyntax,
+        conformingTo protocols: [TypeSyntax],
+        in context: some MacroExpansionContext
+    ) throws -> [DeclSyntax] {
+        try Structure(node, declaration, isPart: false).members
+    }
+
     public static func expansion(
         of node: AttributeSyntax,
         attachedTo declaration: some DeclGroupSyntax,
@@ -40,11 +49,22 @@ public struct ModelMacro: ExtensionMacro {
         conformingTo protocols: [TypeSyntax],
         in context: some MacroExpansionContext
     ) throws -> [ExtensionDeclSyntax] {
-        try expand(node, declaration, type, isPart: false)
+        // The other function reports the mistakes.
+        guard let structure = try? Structure(node, declaration, isPart: false) else { return [] }
+        return [structure.extension(of: type)]
     }
 }
 
-public struct PartMacro: ExtensionMacro {
+public struct PartMacro: MemberMacro, ExtensionMacro {
+    public static func expansion(
+        of node: AttributeSyntax,
+        providingMembersOf declaration: some DeclGroupSyntax,
+        conformingTo protocols: [TypeSyntax],
+        in context: some MacroExpansionContext
+    ) throws -> [DeclSyntax] {
+        try Structure(node, declaration, isPart: true).members
+    }
+
     public static func expansion(
         of node: AttributeSyntax,
         attachedTo declaration: some DeclGroupSyntax,
@@ -52,7 +72,9 @@ public struct PartMacro: ExtensionMacro {
         conformingTo protocols: [TypeSyntax],
         in context: some MacroExpansionContext
     ) throws -> [ExtensionDeclSyntax] {
-        try expand(node, declaration, type, isPart: true)
+        // The other function reports the mistakes.
+        guard let structure = try? Structure(node, declaration, isPart: true) else { return [] }
+        return [structure.extension(of: type)]
     }
 }
 
@@ -66,58 +88,79 @@ private struct Field {
     var name: String { written.filter { $0 != "`" } }
 }
 
-private func expand(
-    _ node: AttributeSyntax,
-    _ declaration: some DeclGroupSyntax,
-    _ type: some TypeSyntaxProtocol,
-    isPart: Bool
-) throws -> [ExtensionDeclSyntax] {
-    guard let structure = declaration.as(StructDeclSyntax.self) else {
-        throw Mistake.at(node, "Only a struct can be a model")
-    }
-    if let generics = structure.genericParameterClause {
-        throw Mistake.at(generics, "A model cannot have type parameters")
-    }
-    let fields = try structure.memberBlock.members.flatMap { try storedProperties($0.decl, isPart: isPart) }
-    if fields.isEmpty {
-        throw Mistake.at(node, "A model needs properties")
-    }
-    if !isPart && !fields.contains(where: { $0.name == "id" }) {
-        throw Mistake.at(node, "A model needs a property id, such as: var id = UUID()")
+/// A struct with one of the macros.
+private struct Structure {
+    let nameInFile: String
+    /// With a space after it, or empty
+    let access: String
+    let isPart: Bool
+    let fields: [Field]
+
+    init(_ node: AttributeSyntax, _ declaration: some DeclGroupSyntax, isPart: Bool) throws {
+        guard let structure = declaration.as(StructDeclSyntax.self) else {
+            throw Mistake.at(node, "Only a struct can be a model")
+        }
+        if let generics = structure.genericParameterClause {
+            throw Mistake.at(generics, "A model cannot have type parameters")
+        }
+        fields = try structure.memberBlock.members.flatMap { try storedProperties($0.decl, isPart: isPart) }
+        if fields.isEmpty {
+            throw Mistake.at(node, "A model needs properties")
+        }
+        if !isPart && !fields.contains(where: { $0.name == "id" }) {
+            throw Mistake.at(node, "A model needs a property id, such as: var id = UUID()")
+        }
+        let modifier = structure.modifiers.first { ["public", "package"].contains($0.name.text) }
+        access = modifier.map { $0.name.text + " " } ?? ""
+        nameInFile = argument(of: node).flatMap { $0.isEmpty ? nil : $0 } ?? structure.name.text
+        self.isPart = isPart
     }
 
-    let isPublic = structure.modifiers.contains { ["public", "package"].contains($0.name.text) }
-    let access = isPublic ? structure.modifiers.first { ["public", "package"].contains($0.name.text) }!.name.text + " " : ""
-    let nameInFile = argument(of: node).flatMap { $0.isEmpty ? nil : $0 } ?? structure.name.text
-    let lines = { (line: (Field) -> String) in fields.map(line).joined(separator: "\n") }
-    let code: DeclSyntax = """
-        extension \(raw: type.trimmedDescription): Nmdb.\(raw: isPart ? "DatabasePart" : "DatabaseModel") {
+    private func lines(_ line: (Field) -> String) -> String {
+        fields.map(line).joined(separator: "\n")
+    }
+
+    /// All that has the types of the properties. In the extension, a type beside the struct would not be found, or another one with its name.
+    var members: [DeclSyntax] {
+        [
+            """
             \(raw: access)struct Columns {
                 \(raw: lines { "\(access)let \($0.written): Nmdb.Column<\($0.type)>" })
                 init(at place: Nmdb.Place) {
                     \(raw: lines { "self.\($0.written) = Nmdb.Column(place, \"\($0.name)\")" })
                 }
             }
-            \(raw: access)static func columns(at place: Nmdb.Place) -> Columns {
-                Columns(at: place)
-            }
-            \(raw: access)static var databaseName: String {
-                "\(raw: nameInFile)"
-            }
+            """,
+            """
             \(raw: access)static var databaseProperties: [Nmdb.Property] {
                 [
                     \(raw: lines { "Nmdb.Property(\"\($0.name)\", (\($0.type)).self\($0.flags))," })
                 ]
             }
-            \(raw: access)init(\(raw: isPart ? "properties" : "from") input: inout Nmdb.Input) throws {
-                \(raw: lines { "self.\($0.written) = try input.next()" })
+            """,
+        ]
+    }
+
+    /// The initializer is not in the struct, which would lose the one with all properties then.
+    func `extension`(of type: some TypeSyntaxProtocol) -> ExtensionDeclSyntax {
+        let code: DeclSyntax = """
+            extension \(raw: type.trimmedDescription): Nmdb.\(raw: isPart ? "DatabasePart" : "DatabaseModel") {
+                \(raw: access)static func columns(at place: Nmdb.Place) -> Columns {
+                    Columns(at: place)
+                }
+                \(raw: access)static var databaseName: String {
+                    "\(raw: nameInFile)"
+                }
+                \(raw: access)init(\(raw: isPart ? "properties" : "from") input: inout Nmdb.Input) throws {
+                    \(raw: lines { "self.\($0.written) = try input.next()" })
+                }
+                \(raw: access)func writeProperties(to output: inout Nmdb.Output) {
+                    \(raw: lines { "output.add(self.\($0.written))" })
+                }
             }
-            \(raw: access)func writeProperties(to output: inout Nmdb.Output) {
-                \(raw: lines { "output.add(self.\($0.written))" })
-            }
-        }
-        """
-    return [code.cast(ExtensionDeclSyntax.self)]
+            """
+        return code.cast(ExtensionDeclSyntax.self)
+    }
 }
 
 private func storedProperties(_ declaration: DeclSyntax, isPart: Bool) throws -> [Field] {

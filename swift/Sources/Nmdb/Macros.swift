@@ -20,11 +20,19 @@
 /// - an `Array`, a `Set` or a `Dictionary` with texts as keys, of these
 ///
 /// - Parameter name: The name of the class in the file, if it is another one
-@attached(extension, conformances: DatabaseModel, names: arbitrary)
+@attached(member, names: named(Columns), named(databaseProperties))
+@attached(
+    extension, conformances: DatabaseModel,
+    names: named(columns), named(databaseName), named(init), named(writeProperties)
+)
 public macro Model(_ name: String = "") = #externalMacro(module: "NmdbMacros", type: "ModelMacro")
 
 /// An object of this struct is a part of the object that has it, and is deleted with it.
-@attached(extension, conformances: DatabasePart, names: arbitrary)
+@attached(member, names: named(Columns), named(databaseProperties))
+@attached(
+    extension, conformances: DatabasePart,
+    names: named(columns), named(databaseName), named(init), named(writeProperties)
+)
 public macro Part(_ name: String = "") = #externalMacro(module: "NmdbMacros", type: "PartMacro")
 
 /// The property has an index, which makes queries for equal values fast.
