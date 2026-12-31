@@ -437,7 +437,9 @@ impl core::ops::Deref for Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Some(file) = self.file() {
+        if let SessionMemory::LockFile { map, file } = &mut self.memory {
+            // The next process makes the file empty when it has the lock. Windows refuses that while a part of the file is mapped.
+            map.unmap();
             rw_unlock(file);
         }
     }

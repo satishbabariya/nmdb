@@ -458,12 +458,19 @@ fn sync_all_of(file: &fs::File) -> Result<(), Error> {
     retry(|| file.sync_all()).map_err(|error| system_error(errno_of(&error), b"fsync() failed"))
 }
 
-/// Writes to the disk what this and other processes have changed in the file, also through a mapping.
-pub(crate) fn sync_data(this: &File) -> Result<(), Error> {
+/// Writes to the disk what this and other processes have changed in the first page of the file, also through a mapping, and what they have
+/// written to the file.
+pub(crate) fn sync_header(this: &File) -> Result<(), Error> {
+    // Windows only promises this for a page that is mapped, and the process that changed it can be dead.
+    if cfg!(windows) && !this.is_encrypted() {
+        let mut map = MapBase::new();
+        map.map(this, Access::ReadWrite, 1, 0)?;
+        map.sync()?;
+    }
     sync_data_of(&this.handle(1063))
 }
 
-/// As [`sync_data`].
+/// Writes to the disk what was written to the file, but for its times.
 pub(crate) fn sync_data_of(file: &fs::File) -> Result<(), Error> {
     if cfg!(target_vendor = "apple") {
         return barrier_of(file);
