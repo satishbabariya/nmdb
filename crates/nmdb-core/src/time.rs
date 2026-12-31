@@ -43,11 +43,13 @@ pub(crate) fn time_text(time: i64) -> Option<Vec<u8>> {
 
 /// `platform_timegm(tm)` for a UTC time. The months start at 0, and the years at 1900. Values that are too large count on.
 ///
-/// As in C++, the result is cut to 32 bits.
+/// As in C++, the result is cut to 32 bits, and is -1 if the year does not fit in the `tm` of C.
 pub(crate) fn seconds_since_epoch(fields: [i32; 6]) -> i64 {
     let [year, month, day, hour, minute, second] = fields.map(i64::from);
     let days = days_since_epoch(year + 1900 + month.div_euclid(12), month.rem_euclid(12) + 1, day);
-    i64::from((days * SECONDS_PER_DAY + hour * 3600 + minute * 60 + second) as i32)
+    let seconds = days * SECONDS_PER_DAY + hour * 3600 + minute * 60 + second;
+    let (year, _, _) = date_of(seconds.div_euclid(SECONDS_PER_DAY));
+    if i32::try_from(year - 1900).is_ok() { i64::from(seconds as i32) } else { -1 }
 }
 
 /// The nanoseconds since the first call, of a clock that never goes back.
@@ -87,7 +89,16 @@ mod tests {
 
     #[test]
     fn values_that_are_too_large_count_on() {
-        let odd = [[70, 13, 0, 0, 0, 0], [101, 1, 31, 25, 61, 61], [70, -1, -40, -5, -70, 99], [100, 24, 366, 0, 0, 0]];
+        let odd = [
+            [70, 13, 0, 0, 0, 0],
+            [101, 1, 31, 25, 61, 61],
+            [70, -1, -40, -5, -70, 99],
+            [100, 24, 366, 0, 0, 0],
+            [i32::MAX, 11, 31, 23, 59, 59],
+            [i32::MAX, 11, 31, 23, 59, 60],
+            [i32::MAX, 12, 1, 0, 0, 0],
+            [i32::MAX, 12, 0, 0, 0, 0],
+        ];
         for fields in odd {
             // SAFETY: as above.
             let expected = unsafe {

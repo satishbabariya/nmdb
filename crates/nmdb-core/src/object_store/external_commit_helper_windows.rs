@@ -9,7 +9,6 @@
 use core::ptr::null;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::Arc;
@@ -27,6 +26,7 @@ use crate::db::{management_path, CommitListener};
 use crate::error::{attempt, noexcept, Error};
 use crate::error_codes::code;
 use crate::file::{as_path, errno_of, file_error, try_make_dir};
+use crate::system::name_of;
 
 /// Called on the thread when there is a new version.
 type OnChange = Arc<dyn Fn() + Send + Sync>;
@@ -45,7 +45,7 @@ unsafe impl Send for DirectoryChange {}
 
 impl DirectoryChange {
     fn of(directory: &Path) -> io::Result<Self> {
-        let name: Vec<u16> = directory.as_os_str().encode_wide().chain([0]).collect();
+        let name = name_of(directory);
         // SAFETY: the name ends with a zero.
         let handle = unsafe { FindFirstChangeNotificationW(name.as_ptr(), 0, FILE_NOTIFY_CHANGE_LAST_WRITE) };
         if handle == INVALID_HANDLE_VALUE {

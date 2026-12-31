@@ -102,6 +102,12 @@ pub(crate) fn page_size() -> usize {
     }
 }
 
+/// The name of a directory for a function of the system. It can be longer than 260 characters, because it has the prefix `\\?\`.
+pub(crate) fn name_of(directory: &Path) -> Vec<u16> {
+    let full = directory.canonicalize();
+    full.as_deref().unwrap_or(directory).as_os_str().encode_wide().chain([0]).collect()
+}
+
 /// The free bytes of the file system that has this path.
 pub(crate) fn free_space(path: &Path) -> io::Result<u64> {
     // The function wants a directory.
@@ -110,7 +116,7 @@ pub(crate) fn free_space(path: &Path) -> io::Result<u64> {
     } else {
         path.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."))
     };
-    let name: Vec<u16> = directory.as_os_str().encode_wide().chain([0]).collect();
+    let name = name_of(directory);
     let mut free = 0;
     // SAFETY: the name ends with a zero, and the function writes the number.
     check(unsafe { GetDiskFreeSpaceExW(name.as_ptr(), &mut free, null_mut(), null_mut()) })?;

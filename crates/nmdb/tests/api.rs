@@ -1057,3 +1057,15 @@ fn waiting_for_others() -> Result<()> {
         writer.join().unwrap()
     })
 }
+
+#[test]
+fn the_path_can_be_long() -> Result<()> {
+    let directory = Directory::new("long");
+    let deep = directory.0.join("a".repeat(150)).join("b".repeat(150));
+    std::fs::create_dir_all(&deep).unwrap();
+    let config = Config::new(deep.join("test.nmdb")).class(Class::new("Note").property(Property::new("id", Type::Int)));
+    let mut database = config.open()?;
+    database.write(|tx| tx.create("Note").map(|_| ()))?;
+    assert_eq!(config.open()?.all("Note")?.len()?, 1);
+    Ok(())
+}
