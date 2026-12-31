@@ -58,7 +58,8 @@ pub(crate) fn monotonic_nanos() -> i64 {
     START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as i64
 }
 
-#[cfg(all(test, unix))]
+/// Other C libraries have another text for years before 1000, and another limit for the year.
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
 mod tests {
     use super::*;
 
