@@ -30,7 +30,8 @@ use std::os::unix::fs::FileTypeExt;
 
 use crate::abi::layout as L;
 use crate::error::Error;
-use crate::file_mapper::{errno, error_message, system_error};
+use crate::file::errno_of;
+use crate::file_mapper::{error_message, system_error};
 use crate::throw::{file_access_error, format};
 use crate::types::Printable;
 
@@ -58,7 +59,7 @@ fn create(path: &CStr) -> Result<(), Error> {
     if unsafe { libc::mkfifo(path.as_ptr(), 0o666) } != -1 {
         return Ok(());
     }
-    match errno() {
+    match errno_of(&std::io::Error::last_os_error()) {
         libc::ENOSYS | libc::EEXIST => check_is_fifo(path),
         err => Err(create_failed(err, path.to_bytes())),
     }

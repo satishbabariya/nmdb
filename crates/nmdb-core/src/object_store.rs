@@ -3,7 +3,12 @@
 pub(crate) mod binding_context;
 pub(crate) mod change_info;
 pub mod collection_change_builder;
+#[cfg(unix)]
 pub mod external_commit_helper;
+#[cfg(windows)]
+#[path = "object_store/external_commit_helper_windows.rs"]
+pub mod external_commit_helper;
+#[cfg(unix)]
 mod poller;
 pub mod object;
 pub mod object_changeset;

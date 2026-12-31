@@ -185,10 +185,13 @@ impl SlabAlloc {
             let reserved = mapbase_try_reserve(mapping, self.file(), access, SECTION_SIZE, offset, monitor.as_ref());
             if reserved {
                 // The mapping can grow with the file.
-                if !mapping.try_extend_to(size) {
+                if mapping.try_extend_to(size) {
+                    return Ok(entry);
+                }
+                // Windows can only do that if the file ends at the end of a page. A copy of a database does not, until it is opened.
+                if !cfg!(windows) {
                     return Err(bad_alloc());
                 }
-                return Ok(entry);
             }
         }
         self.map(mapping, size, start)?;

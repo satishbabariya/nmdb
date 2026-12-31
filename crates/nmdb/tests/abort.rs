@@ -44,6 +44,8 @@ fn values_that_do_not_fit_are_errors_without_unwinding() {
     run_with_abort("bad_writes");
 }
 
+/// The example limits the size of files, which Windows cannot do.
+#[cfg(unix)]
 #[test]
 fn a_full_disk_is_an_error_without_unwinding() {
     run_with_abort("bad_saves");

@@ -34,6 +34,8 @@ jobs:
             os: ubuntu-24.04
             check: aarch64-linux-android
             flags: --cfg nmdb_locks_in_files
+          - name: windows
+            os: windows-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -41,7 +43,8 @@ jobs:
       CHECK: ${{ matrix.check }}
     steps:
       - uses: actions/checkout@v4
-      - run: |
+      - shell: bash
+        run: |
           rustup toolchain install stable --profile minimal ${CHECK:+--target "$CHECK"}
           rustup default stable
       - run: cargo test --release --workspace --no-fail-fast

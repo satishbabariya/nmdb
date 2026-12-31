@@ -81,7 +81,7 @@ impl<'a> BackupHandler<'a> {
     fn log(&self, level: i32, fmt: &CStr, name: &[u8], age: Option<f64>) -> Result<(), Error> {
         let log_path = [self.path, b".backup-log"].concat();
         let file = File::open_new(&log_path, Mode::Append)?;
-        let time = time_text(now()); // Throws
+        let time = time_text(now()).expect("the clock has a time that C has too");
         if LogCategory::Storage.default_level() > level {
             return Ok(());
         }

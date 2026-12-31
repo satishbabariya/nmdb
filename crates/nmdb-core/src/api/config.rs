@@ -1,6 +1,5 @@
 //! How to open a database, and the classes in it.
 
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
 
@@ -232,7 +231,7 @@ impl Config {
         QUIET.call_once(|| set_default_level(LogCategory::Database, level::WARN));
         let signal = Arc::new(Signal::default());
         let mut config = DatabaseConfig {
-            path: self.path.as_os_str().as_bytes().into(),
+            path: self.path.as_os_str().as_encoded_bytes().into(),
             encryption_key: self.encryption_key.as_ref().map(|key| key.to_vec()).unwrap_or_default(),
             in_memory: self.in_memory,
             // Other processes only hear of a write if this is on.

@@ -44,6 +44,8 @@ pub(crate) mod transact_log;
 #[cfg(not(test))]
 pub(crate) mod to_string;
 #[cfg(not(test))]
+pub(crate) mod system;
+#[cfg(not(test))]
 pub(crate) mod file_mapper;
 #[cfg(not(test))]
 pub(crate) mod encrypted_file_mapping;
@@ -97,9 +99,9 @@ pub(crate) mod mixed;
 pub(crate) mod history;
 #[cfg(not(test))]
 pub(crate) mod backup_restore;
-#[cfg(not(test))]
 pub(crate) mod time;
 #[cfg(not(test))]
+#[cfg(unix)]
 pub(crate) mod fifo_helper;
 #[cfg(not(test))]
 pub(crate) mod status;
