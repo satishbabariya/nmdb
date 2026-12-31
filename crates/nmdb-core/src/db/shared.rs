@@ -367,40 +367,68 @@ pub(super) struct CleanedVersions {
 /// memory. The lock file is locked as long as this exists, so that other processes know that it is in use.
 pub(super) struct Session {
     memory: SessionMemory,
+    /// Keeps the program from opening the file twice.
+    #[cfg(target_os = "wasi")]
+    claim: std::sync::Mutex<Option<crate::system::Claim>>,
     locks: Locks,
 }
 
 enum SessionMemory {
     LockFile { map: MapBase, file: File },
-    Heap(Box<SharedInfo>),
+    /// Of a database in memory, or of a file on a system with one process.
+    Heap { info: Box<SharedInfo>, has_file: bool },
 }
 
 impl Session {
+    fn new(memory: SessionMemory, locks: Locks) -> Self {
+        Session {
+            memory,
+            #[cfg(target_os = "wasi")]
+            claim: Default::default(),
+            locks,
+        }
+    }
+
     /// The session of a lock file, of which the first part is in `map`. `directory` is for other files of the database.
     ///
     /// # Safety
     /// `map` must have a whole `SharedInfo` that is initialized, and `file` must have the shared lock.
     pub(super) unsafe fn of_file(file: File, map: MapBase, directory: &[u8]) -> Result<Arc<Self>, Error> {
         let memory = SessionMemory::LockFile { map, file };
-        Ok(Arc::new(Session { memory, locks: Locks::of_directory(directory)? }))
+        Ok(Arc::new(Session::new(memory, Locks::of_directory(directory)?)))
     }
 
     /// The session of a database in memory.
     pub(super) fn on_heap(history_type: i8, history_schema_version: u16) -> Arc<Self> {
+        Self::in_process(super::durability::MEM_ONLY, history_type, history_schema_version, false)
+    }
+
+    /// The session of a database that only this process has.
+    pub(super) fn in_process(durability: u16, history_type: i8, history_schema_version: u16, has_file: bool) -> Arc<Self> {
         let mut info = Box::<SharedInfo>::new_uninit();
         // SAFETY: this constructs the object, which stays in its box.
-        let memory = SessionMemory::Heap(unsafe {
-            SharedInfo::construct(info.as_mut_ptr(), super::durability::MEM_ONLY, history_type, history_schema_version); // Throws
+        let info = unsafe {
+            SharedInfo::construct(info.as_mut_ptr(), durability, history_type, history_schema_version); // Throws
             info.assume_init()
-        });
-        Arc::new(Session { memory, locks: Locks::of_process() })
+        };
+        Arc::new(Session::new(SessionMemory::Heap { info, has_file }, Locks::of_process()))
+    }
+
+    /// False if the program uses the file already, by another path.
+    #[cfg(target_os = "wasi")]
+    pub(super) fn claim(&self, file: &File) -> Result<bool, Error> {
+        let mut claim = locked(&self.claim);
+        // The file of before is not used any more.
+        *claim = None;
+        *claim = crate::file::claim(file)?;
+        Ok(claim.is_some())
     }
 
     /// The lock file. `None` for a database in memory.
     fn file(&self) -> Option<&File> {
         match &self.memory {
             SessionMemory::LockFile { file, .. } => Some(file),
-            SessionMemory::Heap(_) => None,
+            SessionMemory::Heap { .. } => None,
         }
     }
 
@@ -420,7 +448,7 @@ impl Session {
     }
 
     pub(super) fn is_in_memory(&self) -> bool {
-        self.file().is_none()
+        matches!(self.memory, SessionMemory::Heap { has_file: false, .. })
     }
 }
 
@@ -430,7 +458,7 @@ impl core::ops::Deref for Session {
         match &self.memory {
             // SAFETY: the contract of `of_file`. Other processes change only what are cells and atomics here.
             SessionMemory::LockFile { map, .. } => unsafe { &*map.addr().cast::<SharedInfo>() },
-            SessionMemory::Heap(info) => info,
+            SessionMemory::Heap { info, .. } => info,
         }
     }
 }

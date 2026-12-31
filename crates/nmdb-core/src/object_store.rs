@@ -8,6 +8,9 @@ pub mod external_commit_helper;
 #[cfg(windows)]
 #[path = "object_store/external_commit_helper_windows.rs"]
 pub mod external_commit_helper;
+#[cfg(target_os = "wasi")]
+#[path = "object_store/external_commit_helper_wasi.rs"]
+pub mod external_commit_helper;
 #[cfg(unix)]
 mod poller;
 pub mod object;

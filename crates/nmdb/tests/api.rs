@@ -16,7 +16,11 @@ struct Directory(PathBuf);
 
 impl Directory {
     fn new(test: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("nmdb-api-{}-{test}", std::process::id()));
+        let path = match cfg!(target_os = "wasi") {
+            // There is no process with a number, and no directory that the system chose.
+            true => PathBuf::from(format!("/tmp/nmdb-api-{test}")),
+            false => std::env::temp_dir().join(format!("nmdb-api-{}-{test}", std::process::id())),
+        };
         std::fs::create_dir_all(&path).unwrap();
         Directory(path)
     }
@@ -293,6 +297,7 @@ fn migrations() -> Result<()> {
 }
 
 #[test]
+#[cfg_attr(target_os = "wasi", ignore = "it needs threads")]
 fn frozen_databases() -> Result<()> {
     let directory = Directory::new("frozen");
     let mut database = people(&directory);
@@ -423,6 +428,7 @@ fn kinds_of_errors() -> Result<()> {
 }
 
 #[test]
+#[cfg_attr(target_os = "wasi", ignore = "it needs threads")]
 fn versions() -> Result<()> {
     let directory = Directory::new("versions");
     let mut database = people(&directory);
@@ -512,6 +518,7 @@ fn values_of_every_type() -> Result<()> {
 }
 
 #[test]
+#[cfg_attr(target_os = "wasi", ignore = "it needs threads")]
 fn watching() -> Result<()> {
     let directory = Directory::new("watching");
     let mut database = people(&directory);
@@ -618,6 +625,7 @@ fn watching_collections() -> Result<()> {
 }
 
 #[test]
+#[cfg_attr(target_os = "wasi", ignore = "it needs threads")]
 fn watching_while_others_write() -> Result<()> {
     let directory = Directory::new("watching-others");
     let mut database = people(&directory);
@@ -956,6 +964,7 @@ fn deleting_what_a_query_finds() -> Result<()> {
 }
 
 #[test]
+#[cfg_attr(target_os = "wasi", ignore = "it needs threads")]
 fn copies_and_compacting() -> Result<()> {
     let directory = Directory::new("copies");
     let path = |name: &str| directory.0.join(name);
@@ -1023,6 +1032,7 @@ fn write_in_another_process() -> Result<()> {
 }
 
 #[test]
+#[cfg_attr(target_os = "wasi", ignore = "it needs threads")]
 fn waiting_for_others() -> Result<()> {
     let limit = Duration::from_secs(60);
     let directory = Directory::new("waiting");
@@ -1114,8 +1124,12 @@ fn hostile_queries() -> Result<()> {
         let count = if end == "))" { 49 } else { 98 };
         let (config, text) = (directory.config().class(person()), deep(start, end, count));
         let run = move || names(&config.open()?, &text, &[]).map(drop);
-        let stack = if cfg!(debug_assertions) { 2 << 20 } else { 512 << 10 };
-        std::thread::Builder::new().stack_size(stack).spawn(run).unwrap().join().unwrap().unwrap();
+        if cfg!(target_os = "wasi") {
+            run()?; // There are no threads, and the stack is always 1 MB.
+        } else {
+            let stack = if cfg!(debug_assertions) { 2 << 20 } else { 512 << 10 };
+            std::thread::Builder::new().stack_size(stack).spawn(run).unwrap().join().unwrap().unwrap();
+        }
         let error = names(&database, &deep(start, end, 100_000), &[]).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Query, "{start}");
     }

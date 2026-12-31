@@ -7,5 +7,8 @@ mod chosen;
 #[cfg(windows)]
 #[path = "system/windows.rs"]
 mod chosen;
+#[cfg(target_os = "wasi")]
+#[path = "system/wasi.rs"]
+mod chosen;
 
 pub(crate) use chosen::*;

@@ -6,7 +6,7 @@ The guides are in [`crates/nmdb`](crates/nmdb) for Rust, [`swift`](swift) for Sw
 [`examples/notes`](examples/notes) is a whole program that uses it: notes in the terminal and in the browser.
 
 **It is not finished.** The API will change, and it is not on crates.io. It runs on Linux, macOS, Windows, iOS and
-Android.
+Android. The engine also runs as WebAssembly; an API for browsers is not finished.
 
 - **A struct is a class of objects, and a closure is a condition of a query.** The compiler finds a wrong name or type in either.
 - **Screens follow the data.** In SwiftUI and Compose, a view with a query is drawn again when its results change.

@@ -16,6 +16,7 @@ JavaScript is `src/nmdb.js`, which `tests/server.rs` runs in Node.js.
 - `cargo test --release --workspace` runs the tests of this repository.
 - `cargo build --release -p nmdb-c && swift test` runs those for Swift on Linux. On a Mac, run `swift/build.sh macos` first.
 - `cd kotlin && ./gradlew test` runs those for Kotlin.
+- `web/cargo.sh test --release -p nmdb-core -p nmdb --lib --test api --test typed` runs those of the engine as WebAssembly. It needs Node.js 24.
 - The engine must write the same files as Realm Core 14.14 in C++, byte for byte, except for bytes that nothing uses. That comparison needs the
   C++ source, so it is in [realm-rust](https://github.com/satishbabariya/realm-rust), which has this repository as the submodule `nmdb/`. The
   job `compare` runs `make verify` there with your commit. To run it yourself, check out realm-rust with its submodules, put your commit in

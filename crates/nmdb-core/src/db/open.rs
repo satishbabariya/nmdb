@@ -221,6 +221,32 @@ impl Opening<'_> {
     ///
     /// # Safety
     /// As for [`db_open`].
+    #[cfg(target_os = "wasi")]
+    unsafe fn try_open(&mut self) -> Result<Attempt, Error> {
+        // The list of versions is for other processes, and there are none. So there is no lock file.
+        let (history_type, schema_version) = (self.history_type as i8, self.history_schema_version as u16);
+        let session = Session::in_process(self.options.durability, history_type, schema_version, true); // Throws
+        let versions = VersionManager::new(&session)?;
+        // SAFETY: same contract.
+        let attempt = unsafe { self.attach(&session, &versions) }?;
+        if let Attempt::Done = attempt {
+            if !session.claim(self.db.alloc.file())? {
+                // SAFETY: nothing uses the file yet.
+                unsafe { self.db.alloc.detach() };
+                let message = [text!("The database is already open by another path: ").as_bytes(), self.db.path()].concat();
+                return Err(Error::new(Class::RuntimeError, code::IncompatibleSession, message));
+            }
+            self.db.version_manager.set(Some(versions));
+            self.db.session.set(Some(session.clone()));
+        }
+        Ok(attempt)
+    }
+
+    /// Opens the lock file and joins the session of the other processes, or starts one.
+    ///
+    /// # Safety
+    /// As for [`db_open`].
+    #[cfg(not(target_os = "wasi"))]
     unsafe fn try_open(&mut self) -> Result<Attempt, Error> {
         let mut file = File::new();
         file.open(self.lockfile_path, Access::ReadWrite, Create::Auto)?;
@@ -420,7 +446,8 @@ impl Opening<'_> {
                 return Ok(Attempt::Retry);
             }
         }
-        if self.options.encryption_key.is_some() {
+        // WebAssembly has no processes.
+        if self.options.encryption_key.is_some() && !cfg!(target_os = "wasi") {
             info.session_initiator_pid.set(u64::from(std::process::id()));
         }
         info.file_format_version.set(self.target_file_format_version as u8);
@@ -662,6 +689,8 @@ impl Db {
                 Ok(top_ref) => (top_ref, None),
             },
         };
+        #[cfg(target_os = "wasi")]
+        info.claim(alloc.file())?;
         let version = info.latest_version_number.get();
         alloc.init_mapping_management(version);
         info.number_of_versions.swap(1, Ordering::SeqCst);

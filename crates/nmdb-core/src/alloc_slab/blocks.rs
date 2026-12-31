@@ -86,7 +86,7 @@ struct BetweenBlocks {
 }
 
 /// `SlabAlloc::FreeBlock`: the start of a block that is free. The links are those of its ring.
-#[repr(C)]
+#[repr(C, align(8))]
 struct FreeBlock {
     r#ref: usize,
     prev: Option<Block>,
@@ -96,6 +96,7 @@ struct FreeBlock {
 pub(super) const BETWEEN_BLOCKS_SIZE: usize = size_of::<BetweenBlocks>();
 pub(super) const FREE_BLOCK_SIZE: usize = size_of::<FreeBlock>();
 const _: () = assert!(BETWEEN_BLOCKS_SIZE == L::SlabAlloc_BetweenBlocks_SIZE);
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(FREE_BLOCK_SIZE == L::SlabAlloc_FreeBlock_SIZE);
 
 /// The size of the block for a node of `size` bytes.

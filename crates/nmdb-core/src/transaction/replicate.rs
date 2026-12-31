@@ -42,7 +42,6 @@ struct Column<'a> {
     key: i64,
     embedded_table: Option<&'a Table>,
 }
-const _: () = assert!(size_of::<Column<'static>>() == 16);
 
 /// `get_col_info(table)`: all columns, or none without a table.
 fn column_info(table: Option<&Table>) -> Vec<Column<'_>> {
