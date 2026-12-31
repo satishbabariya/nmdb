@@ -1,0 +1,47 @@
+name: check
+
+# `test` runs what is in this repository. `compare` runs the comparison with the original in C++, which is in realm-rust.
+
+on:
+  push:
+    branches: [wip-swift]
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  swift-linux:
+    name: swift-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - run: swift/build.sh
+      - run: swift test
+
+  # On the Mac itself, and in the simulator of an iPhone
+  swift:
+    name: swift
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - run: swift/build.sh macos ios-simulator
+      - run: swift test
+      - name: Test in the simulator
+        if: ${{ !cancelled() }}
+        run: |
+          phone=$(xcrun simctl list devices available --json |
+            jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][-1].udid')
+          xcodebuild test -scheme nmdb -destination "id=$phone" -skipMacroValidation -skipPackagePluginValidation
+

@@ -1,0 +1,17 @@
+[package]
+name = "nmdb-c"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "The library of nmdb for Swift, with functions of C"
+
+[lib]
+name = "nmdb_c"
+crate-type = ["staticlib"]
+# The tests are in `swift/`.
+test = false
+doctest = false
+
+[dependencies]
+nmdb-bridge = { path = "../nmdb-bridge" }
