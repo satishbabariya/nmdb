@@ -1,0 +1,103 @@
+name: check
+
+# `test` runs what is in this repository. `compare` runs the comparison with the original in C++, which is in realm-rust.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # `linux-file-locks` has the locks of Android.
+  test:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-24.04
+          - name: linux-arm
+            os: ubuntu-24.04-arm
+          - name: macos
+            os: macos-latest
+            check: aarch64-apple-ios
+          - name: linux-file-locks
+            os: ubuntu-24.04
+            check: aarch64-linux-android
+            flags: --cfg nmdb_locks_in_files
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: ${{ matrix.flags }}
+      CHECK: ${{ matrix.check }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install stable --profile minimal ${CHECK:+--target "$CHECK"}
+          rustup default stable
+      - run: cargo test --release --workspace --no-fail-fast
+      - name: Check the build for another system
+        if: ${{ !cancelled() && matrix.check }}
+        run: cargo check --release -p nmdb --target "$CHECK"
+
+  compare:
+    name: ${{ matrix.name }}
+    # realm-rust has this repository as a submodule in nmdb/. Here, this commit takes its place. A change that needs one in realm-rust too uses a
+    # branch of the same name there.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: compare
+            os: ubuntu-24.04
+          - name: compare-arm
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
+    steps:
+      - name: Find the branch of realm-rust
+        id: branch
+        env:
+          NAME: ${{ github.head_ref || github.ref_name }}
+        run: |
+          url=https://github.com/satishbabariya/realm-rust
+          if git ls-remote --exit-code --heads "$url" "refs/heads/$NAME" > /dev/null; then name=$NAME; else name=master; fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: satishbabariya/realm-rust
+          ref: ${{ steps.branch.outputs.name }}
+          submodules: recursive
+      - run: rm -rf nmdb
+      - uses: actions/checkout@v4
+        with:
+          path: nmdb
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build ccache libssl-dev zlib1g-dev pkg-config
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.os }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.os }}-
+      - run: python3 migration/tools/unsafe_count.py
+      - run: make corpus
+      - run: make verify

@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/nmdb-core", "crates/nmdb", "examples/notes"]
+
+[profile.release]
+# A number that wraps around without notice can make a file that looks right and is not.
+overflow-checks = true
