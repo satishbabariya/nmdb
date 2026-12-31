@@ -84,6 +84,7 @@ jobs:
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
             > "$RUNNER_TEMP/emulator.txt" 2>&1 &
           timeout 300 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
+          .github/run-on-android.sh install
       - run: cargo test --release --target "$TARGET" -p nmdb-core -p nmdb --lib --test api --test processes --no-fail-fast
       - if: failure()
         run: cat "$RUNNER_TEMP/emulator.txt"; timeout 20 adb logcat -d -b crash | tail -100
