@@ -67,6 +67,7 @@ pub(crate) fn is_nullable(col: i64) -> bool {
     has_attr(col, crate::col_key::ATTR_NULLABLE)
 }
 
+#[track_caller]
 pub(crate) fn unreachable_code() -> ! {
     crate::terminate::terminate(c"Unreachable code", QUERY_EXPRESSION_HPP, 0)
 }

@@ -123,7 +123,7 @@ fn without_zeros(number: &str) -> &str {
 mod tests {
     use super::*;
 
-    #[cfg(target_env = "gnu")]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     fn printf(format: &core::ffi::CStr, precision: usize, value: f64) -> String {
         let mut buffer = [0; 512];
         // SAFETY: the format takes an `int` and a `double`, and the buffer has this size.
@@ -133,7 +133,7 @@ mod tests {
 
     /// As in the C library of GNU, which the C++ code has on Linux. That of macOS shows no sign of a NaN, and 99.6 as `1.0e+02`.
     #[test]
-    #[cfg(target_env = "gnu")]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     fn numbers_are_as_in_c() {
         let mut values = vec![0.0, -0.0, 0.5, 2.5, 0.125, 0.375, 1e5, 1e6, 999_999.5, 9_999_995.0, 1e-4, 1e-5, 99_999_950.0];
         values.extend([0.1 + 0.2, 1.0 / 3.0, f64::MAX, f64::MIN_POSITIVE, 5e-324, f64::INFINITY, f64::NAN, -f64::NAN]);

@@ -5,8 +5,8 @@ nmdb is a database for apps, written in Rust. It keeps objects, links between th
 The guide is in [`crates/nmdb`](crates/nmdb), and [`examples/notes`](examples/notes) is a whole program that uses it: notes in the terminal and in
 the browser.
 
-**It is not finished.** The API will change, and it is not on crates.io. It runs on Linux and macOS, and builds for iOS and
-Android.
+**It is not finished.** The API will change, and it is not on crates.io. It runs on Linux, macOS and Windows, and builds for
+iOS and Android.
 
 - **The API has no unsafe functions.** The compiler rejects a program that uses an object after a write that could have deleted it.
 - **Several programs can use one file at the same time,** and each can wait for the changes of the others.

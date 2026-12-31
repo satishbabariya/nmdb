@@ -12,14 +12,11 @@
 use core::ffi::CStr;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::ffi::{CString, OsStr};
 use std::fs;
 use std::io::{self, ErrorKind, Seek};
-use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use crate::abi::layout as L;
 use crate::db::WriteMonitor;
@@ -30,6 +27,7 @@ use crate::error::{noexcept, Class, Error, OrThrow};
 use crate::error_codes::code;
 use crate::file_mapper::{error_message, round_up_to_page_size, system_error, Region};
 use crate::shared_cell::SharedCell;
+use crate::system::{self, errno};
 use crate::terminate::terminate;
 use crate::throw::file_access_error;
 use crate::to_string::format;
@@ -38,7 +36,7 @@ use crate::types::Printable;
 /// The number of an error of the operating system.
 pub(crate) fn errno_of(error: &io::Error) -> i32 {
     // The standard library finds a few mistakes itself, which the system calls `EINVAL`.
-    error.raw_os_error().unwrap_or(libc::EINVAL)
+    error.raw_os_error().map_or(errno::EINVAL, system::normal_errno)
 }
 
 /// What `path.c_str()` reads: the bytes up to the first zero.
@@ -47,7 +45,7 @@ pub(crate) fn c_str_bytes(path: &[u8]) -> &[u8] {
 }
 
 pub(crate) fn as_path(path: &[u8]) -> &Path {
-    Path::new(OsStr::from_bytes(c_str_bytes(path)))
+    system::path_of(c_str_bytes(path))
 }
 
 /// Calls the system again after a signal.
@@ -86,7 +84,7 @@ pub(crate) fn file_error(code: i32, fmt: &CStr, err: i32, path: &[u8]) -> Error 
 /// `OutOfDiskSpace` if that is the error, and else a `SystemError`.
 fn write_error(fmt: &CStr, err: i32) -> Error {
     let msg = format_errno(fmt, err, &[]);
-    if err == libc::ENOSPC || err == libc::EDQUOT {
+    if err == errno::ENOSPC || err == errno::EDQUOT {
         return Error::new(Class::OutOfDiskSpace, code::OutOfDiskSpace, msg).with_errno(err);
     }
     system_error(err, &msg)
@@ -106,12 +104,12 @@ fn failure_code(err: i32, denied: &[i32]) -> i32 {
 
 /// `bool try_make_dir(const std::string& path)`: false if there is something already.
 pub(crate) fn try_make_dir(path: &[u8]) -> Result<bool, Error> {
-    match fs::DirBuilder::new().mode(0o755).create(as_path(path)) {
+    match system::create_dir(as_path(path)) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(false),
         Err(error) => {
             let err = errno_of(&error);
-            let code = failure_code(err, &[libc::EACCES, libc::EROFS]);
+            let code = failure_code(err, &[errno::EACCES, errno::EROFS]);
             Err(file_error(code, c"Failed to create directory at '%2': %1", err, path))
         }
     }
@@ -124,7 +122,7 @@ fn try_remove_dir(path: &[u8]) -> Result<bool, Error> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => {
             let err = errno_of(&error);
-            let denied = [libc::EACCES, libc::EROFS, libc::EBUSY, libc::EPERM, libc::EEXIST, libc::ENOTEMPTY];
+            let denied = [errno::EACCES, errno::EROFS, errno::EBUSY, errno::EPERM, errno::EEXIST, errno::ENOTEMPTY];
             Err(file_error(failure_code(err, &denied), c"Failed to remove directory '%2': %1", err, path))
         }
     }
@@ -137,12 +135,12 @@ pub(crate) fn try_remove_dir_recursive(path: &[u8]) -> Result<bool, Error> {
         Err(error) if error.kind() == ErrorKind::NotFound => return try_remove_dir(path),
         Err(error) => {
             let err = errno_of(&error);
-            return Err(file_error(failure_code(err, &[libc::EACCES]), c"opendir() failed: %1", err, path));
+            return Err(file_error(failure_code(err, &[errno::EACCES]), c"opendir() failed: %1", err, path));
         }
     };
     for entry in entries {
         let entry = entry.map_err(|error| system_error(errno_of(&error), b"readdir() failed"))?;
-        let subpath = resolve(entry.file_name().as_bytes(), path);
+        let subpath = resolve(entry.file_name().as_encoded_bytes(), path);
         if file_is_dir(&subpath)? {
             try_remove_dir_recursive(&subpath)?;
         } else {
@@ -159,8 +157,7 @@ pub(crate) fn page_size() -> usize {
     if known != 0 {
         return known;
     }
-    // SAFETY: `sysconf` takes any name.
-    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    let size = system::page_size();
     PAGE_SIZE.store(size, Ordering::Relaxed);
     size
 }
@@ -275,7 +272,8 @@ impl File {
         self.path.extend_from_slice(path);
 
         let mut options = fs::OpenOptions::new();
-        options.read(true).write(access == Access::ReadWrite).append(append).mode(0o644);
+        options.read(true).write(access == Access::ReadWrite).append(append);
+        system::set_mode(&mut options);
         options.create(create == Create::Auto).create_new(create == Create::Must);
         Ok(options.open(as_path(path)).map(|file| self.handle.set(Some(Arc::new(file)))))
     }
@@ -303,7 +301,7 @@ impl File {
 
     fn release_lock(&self) -> Result<(), Error> {
         if self.have_lock.load(Ordering::Relaxed) {
-            retry(|| self.handle(1216).unlock())
+            retry(|| system::unlock(&self.handle(1216)))
                 .map_err(|error| system_error(errno_of(&error), b"File::unlock() has failed"))?;
             self.have_lock.store(false, Ordering::Relaxed);
         }
@@ -346,16 +344,16 @@ fn open_error(path: &[u8], err: i32, create: Create) -> Error {
     let args = [Printable::bytes(path)];
     let mut msg = format_errno(c"Failed to open file at path '%2': %1", err, &args);
     let code = match err {
-        libc::EACCES | libc::EPERM | libc::EROFS | libc::ETXTBSY => L::ErrorCodes_PermissionDenied,
-        libc::ENOENT => {
+        errno::EACCES | errno::EPERM | errno::EROFS | errno::ETXTBSY => L::ErrorCodes_PermissionDenied,
+        errno::ENOENT => {
             if create != Create::Never {
                 let fmt = c"Failed to open file at path '%1': parent directory does not exist";
                 msg = format(fmt, &args);
             }
             L::ErrorCodes_FileNotFound
         }
-        libc::EEXIST => return file_access_error(L::ErrorCodes_FileAlreadyExists, &msg, path, 0),
-        libc::ENOTDIR => {
+        errno::EEXIST => return file_access_error(L::ErrorCodes_FileAlreadyExists, &msg, path, 0),
+        errno::ENOTDIR => {
             msg = format(c"Failed to open file at path '%1': parent path is not a directory", &args);
             L::ErrorCodes_FileOperationFailed
         }
@@ -373,7 +371,7 @@ pub(crate) fn read_raw(file: &File, pos: i64, data: &mut [u8]) -> Result<usize, 
 pub(crate) fn read_at(file: &fs::File, pos: i64, data: &mut [u8]) -> Result<usize, Error> {
     let mut done = 0;
     while done < data.len() {
-        let read = retry(|| file.read_at(&mut data[done..], pos.wrapping_add(done as i64) as u64));
+        let read = retry(|| system::read_at(file, &mut data[done..], pos.wrapping_add(done as i64) as u64));
         match read.map_err(|error| system_error(errno_of(&error), b"read() failed"))? {
             0 => break,
             n => done += n,
@@ -384,7 +382,7 @@ pub(crate) fn read_at(file: &fs::File, pos: i64, data: &mut [u8]) -> Result<usiz
 
 /// `write_static(fd, pos, data, size)`
 pub(crate) fn write_at(file: &fs::File, pos: i64, data: &[u8]) -> Result<(), Error> {
-    file.write_all_at(data, pos as u64).map_err(|error| write_error(c"write() failed: %1", errno_of(&error)))
+    system::write_all_at(file, data, pos as u64).map_err(|error| write_error(c"write() failed: %1", errno_of(&error)))
 }
 
 /// `get_size_static(fd)`: the size of the file itself, also if it is encrypted.
@@ -428,8 +426,8 @@ pub(crate) fn prealloc(this: &File, size: i64) -> Result<(), Error> {
         return Ok(());
     }
     let new_size = if this.is_encrypted() { data_size_to_encrypted_size(size) } else { size };
-    if prealloc_if_supported(&handle, new_size)? {
-        return Ok(());
+    if let Some(result) = system::allocate(&handle, new_size as u64) {
+        return result.map_err(|error| write_error(c"posix_fallocate() failed: %1", errno_of(&error)));
     }
     // manually_consume_space()
     const CHUNK_SIZE: usize = 4096;
@@ -440,24 +438,6 @@ pub(crate) fn prealloc(this: &File, size: i64) -> Result<(), Error> {
         write_pos += n;
     }
     Ok(())
-}
-
-/// `bool prealloc_if_supported(0, SizeType size)`: false if the system or the file system has no function for it.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn prealloc_if_supported(file: &fs::File, size: i64) -> Result<bool, Error> {
-    loop {
-        // SAFETY: this only passes numbers.
-        match unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, size) } {
-            0 => return Ok(true),
-            libc::EINTR => {}
-            libc::EINVAL | libc::EPERM | libc::EOPNOTSUPP => return Ok(false),
-            err => return Err(write_error(c"posix_fallocate() failed: %1", err)),
-        }
-    }
-}
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn prealloc_if_supported(_: &fs::File, _: i64) -> Result<bool, Error> {
-    Ok(false)
 }
 
 /// `void seek(SizeType position)`.
@@ -499,12 +479,9 @@ pub(crate) fn barrier(this: &File) -> Result<(), Error> {
 
 /// As [`barrier`].
 pub(crate) fn barrier_of(file: &fs::File) -> Result<(), Error> {
-    #[cfg(target_vendor = "apple")]
-    // SAFETY: this only passes numbers.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == 0 {
+    if system::barrier(file) {
         return Ok(());
     }
-    // Some file systems have no barrier.
     sync_all_of(file)
 }
 
@@ -541,7 +518,7 @@ pub(crate) fn rw_unlock(this: &File) {
 fn metadata_at(path: &[u8]) -> Result<Option<fs::Metadata>, i32> {
     match fs::metadata(as_path(path)).map_err(|error| errno_of(&error)) {
         Ok(metadata) => Ok(Some(metadata)),
-        Err(libc::EACCES | libc::ENOENT | libc::ENOTDIR) => Ok(None),
+        Err(errno::EACCES | errno::ENOENT | errno::ENOTDIR) => Ok(None),
         Err(err) => Err(err),
     }
 }
@@ -565,7 +542,7 @@ pub(crate) fn file_is_dir(path: &[u8]) -> Result<bool, Error> {
 /// `static void remove(const std::string& path)`.
 pub(crate) fn file_remove(path: &[u8]) -> Result<(), Error> {
     if !file_try_remove(path)? {
-        return Err(file_error(L::ErrorCodes_FileNotFound, c"Failed to delete file at '%2': %1", libc::ENOENT, path));
+        return Err(file_error(L::ErrorCodes_FileNotFound, c"Failed to delete file at '%2': %1", errno::ENOENT, path));
     }
     Ok(())
 }
@@ -577,7 +554,7 @@ pub(crate) fn file_try_remove(path: &[u8]) -> Result<bool, Error> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => {
             let err = errno_of(&error);
-            let code = failure_code(err, &[libc::EACCES, libc::EROFS, libc::ETXTBSY, libc::EBUSY, libc::EPERM]);
+            let code = failure_code(err, &[errno::EACCES, errno::EROFS, errno::ETXTBSY, errno::EBUSY, errno::EPERM]);
             Err(file_error(code, c"Failed to delete file at '%2': %1", err, path))
         }
     }
@@ -589,10 +566,13 @@ pub(crate) fn file_move(old_path: &[u8], new_path: &[u8]) -> Result<(), Error> {
     let err = errno_of(&error);
     let args = [old_path, new_path].map(Printable::bytes);
     let msg = format_errno(c"Failed to rename file from '%2' to '%3': %1", err, &args);
-    let code = if err == libc::ENOENT {
+    let code = if err == errno::ENOENT {
         L::ErrorCodes_FileNotFound
     } else {
-        failure_code(err, &[libc::EACCES, libc::EROFS, libc::ETXTBSY, libc::EBUSY, libc::EPERM, libc::EEXIST, libc::ENOTEMPTY])
+        failure_code(
+            err,
+            &[errno::EACCES, errno::EROFS, errno::ETXTBSY, errno::EBUSY, errno::EPERM, errno::EEXIST, errno::ENOTEMPTY],
+        )
     };
     Err(file_access_error(code, &msg, old_path, err))
 }
@@ -621,7 +601,7 @@ pub(crate) fn file_copy(origin: &[u8], target: &[u8], overwrite_existing: bool) 
 
 /// `static std::string resolve(const std::string& path, const std::string& base_dir)`.
 pub(crate) fn resolve(path: &[u8], base_dir: &[u8]) -> Vec<u8> {
-    if path.starts_with(b"/") {
+    if system::is_absolute(path) {
         return path.to_vec();
     }
     let path: &[u8] = if path.is_empty() { b"." } else { path };
@@ -640,25 +620,18 @@ pub(crate) fn set_encryption_key(this: &File, key: Option<&[u8; 64]>) {
 
 /// `static std::time_t last_write_time(const std::string& path)`.
 pub(crate) fn last_write_time(path: &[u8]) -> Result<i64, Error> {
-    match fs::metadata(as_path(path)) {
-        Ok(metadata) => Ok(metadata.mtime()),
-        Err(error) => Err(system_error(errno_of(&error), b"stat() failed")),
-    }
+    let time = fs::metadata(as_path(path)).and_then(|metadata| metadata.modified());
+    let time = time.map_err(|error| system_error(errno_of(&error), b"stat() failed"))?;
+    Ok(match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => after.as_secs() as i64,
+        Err(before) => -(before.duration().as_nanos().div_ceil(1_000_000_000) as i64),
+    })
 }
 
 /// `static SizeType get_free_space(const std::string& path)`.
 pub(crate) fn get_free_space(path: &[u8]) -> Result<i64, Error> {
-    let path = CString::new(c_str_bytes(path)).unwrap_or_default();
-    let mut stats = core::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: the path is a C string, and `statvfs` writes the struct when it succeeds.
-    let stats = unsafe {
-        if libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) != 0 {
-            return Err(system_error(errno_of(&io::Error::last_os_error()), b"statvfs() failed"));
-        }
-        stats.assume_init()
-    };
-    // The types of these fields are not the same on all systems. The number of blocks is for the size `f_frsize`, but C++ uses this one.
-    Ok((stats.f_bavail as u64).wrapping_mul(stats.f_bsize as u64) as i64)
+    let free = system::free_space(as_path(path));
+    free.map(|free| free as i64).map_err(|error| system_error(errno_of(&error), b"statvfs() failed"))
 }
 
 // --- File::MapBase -----------------------------------------------------------------
@@ -785,17 +758,14 @@ impl MapBase {
         }
         let (start, extension) = (self.size, size.wrapping_sub(self.size));
         if let Some(mapping) = &self.encrypted_mapping {
-            // SAFETY: the pages are reserved for this, and nothing uses them yet. The mapping is dropped before the memory.
-            unsafe {
-                if !memory.map_anonymous(start, extension) {
-                    return false;
-                }
-                mapping.extend_to(Self::pages(memory, round_up_to_page_size(size)));
+            if !memory.map_anonymous(start, extension) {
+                return false;
             }
+            // SAFETY: the memory has these pages now. The mapping is dropped before it.
+            unsafe { mapping.extend_to(Self::pages(memory, round_up_to_page_size(size))) };
         } else {
             let offset = self.offset.wrapping_add(start as u64);
-            // SAFETY: the pages are reserved for this, and nothing uses them yet.
-            if !unsafe { memory.map_file(start, extension, file, self.access_mode, offset) } {
+            if !memory.map_file(start, extension, file, self.access_mode, offset) {
                 return false;
             }
         }

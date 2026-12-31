@@ -767,13 +767,15 @@ fn times() -> Result<()> {
     let directory = Directory::new("times");
     let class = Class::new("Event").property(Property::new("at", Type::Timestamp).optional());
     let mut database = directory.config().class(class).open()?;
-    let part = Duration::new(5, 7);
+    // The shortest time that the system has.
+    const TICK: i32 = if cfg!(windows) { 100 } else { 1 };
+    let part = Duration::new(5, 7 * TICK as u32);
     let now = SystemTime::now();
     for (time, value) in [
         (UNIX_EPOCH, Value::Timestamp(0, 0)),
-        (UNIX_EPOCH + part, Value::Timestamp(5, 7)),
-        (UNIX_EPOCH - part, Value::Timestamp(-5, -7)),
-        (UNIX_EPOCH - Duration::from_nanos(1), Value::Timestamp(0, -1)),
+        (UNIX_EPOCH + part, Value::Timestamp(5, 7 * TICK)),
+        (UNIX_EPOCH - part, Value::Timestamp(-5, -7 * TICK)),
+        (UNIX_EPOCH - Duration::from_nanos(TICK as u64), Value::Timestamp(0, -TICK)),
         (now, now.into()),
     ] {
         assert_eq!(Value::from(time), value);

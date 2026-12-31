@@ -18,5 +18,15 @@ libc = "0.2"
 sha1 = "0.11"
 sha2 = "0.11"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(nmdb_locks_in_files)"] }

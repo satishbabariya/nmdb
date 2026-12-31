@@ -1,12 +1,11 @@
 //! [`Error`]
 
-use std::ffi::OsStr;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::error::{self, Class};
 use crate::error_codes::code as codes;
+use crate::system::path_of;
 
 /// Why an operation failed. Its text is for people, and can change. A program decides by [`kind`](Self::kind).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,7 +85,7 @@ impl Error {
             }
             _ => message.into_owned(),
         };
-        let path = Some(error.path()).filter(|path| !path.is_empty()).map(|path| OsStr::from_bytes(path).into());
+        let path = Some(error.path()).filter(|path| !path.is_empty()).map(|path| path_of(path).into());
         let code = if error.is_wrong_key() { codes::DecryptionFailed } else { error.code() };
         Error { code, message, path, errno }
     }
@@ -97,7 +96,7 @@ impl Error {
 
     /// The error of a function of the user, for the engine.
     pub(super) fn into_core(self) -> error::Error {
-        let path = self.path.as_ref().map_or(&b""[..], |path| path.as_os_str().as_bytes());
+        let path = self.path.as_ref().map_or(&b""[..], |path| path.as_os_str().as_encoded_bytes());
         error::Error::file(Class::RuntimeError, self.code, self.message, path, self.errno.unwrap_or(0))
     }
 
