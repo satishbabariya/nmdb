@@ -1,0 +1,10 @@
+[package]
+name = "nmdb-bridge"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "What the versions of nmdb for other languages have in common"
+
+[dependencies]
+nmdb = { path = "../nmdb" }

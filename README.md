@@ -2,14 +2,15 @@
 
 nmdb is a database for apps, written in Rust. It keeps objects, links between them, and queries over them in one file, and it needs no server.
 
-The guide is in [`crates/nmdb`](crates/nmdb), and [`examples/notes`](examples/notes) is a whole program that uses it: notes in the terminal and in
-the browser.
+The guides are in [`crates/nmdb`](crates/nmdb) for Rust, [`swift`](swift) for Swift and [`kotlin`](kotlin) for Kotlin.
+[`examples/notes`](examples/notes) is a whole program that uses it: notes in the terminal and in the browser.
 
 **It is not finished.** The API will change, and it is not on crates.io. It runs on Linux, macOS, Windows, iOS and
 Android.
 
-- **A Rust struct is a class of objects, and a closure is a condition of a query.** The compiler finds a wrong name or type in either.
-- **The API has no unsafe functions.** The compiler rejects a program that uses an object after a write that could have deleted it.
+- **A struct is a class of objects, and a closure is a condition of a query.** The compiler finds a wrong name or type in either.
+- **Screens follow the data.** In SwiftUI and Compose, a view with a query is drawn again when its results change.
+- **The API for Rust has no unsafe functions.** The compiler rejects a program that uses an object after a write that could have deleted it.
 - **Several programs can use one file at the same time,** and each can wait for the changes of the others.
 - **It can encrypt files,** search in texts, and change old files to new classes.
 

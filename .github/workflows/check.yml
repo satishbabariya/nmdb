@@ -86,6 +86,13 @@ jobs:
           timeout 300 adb wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
           .github/run-on-android.sh install
       - run: cargo test --release --target "$TARGET" -p nmdb-core -p nmdb --lib --test api --test typed --test processes --no-fail-fast
+      # Kotlin runs these tests on the computer too, in the job `kotlin`.
+      - name: Test the version for Kotlin
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build --release --target "$TARGET" -p nmdb-jni
+          (cd kotlin && ./gradlew --console=plain :tests:forAndroid)
+          .github/run-on-android.sh kotlin "target/$TARGET/release/libnmdb_jni.so"
       - if: failure()
         run: cat "$RUNNER_TEMP/emulator.txt"; timeout 20 adb logcat -d -b crash | tail -100
 
@@ -108,6 +115,64 @@ jobs:
             jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][-1].udid')
           xcrun simctl boot "$phone"
       - run: cargo test --release --target "$TARGET" -p nmdb-core -p nmdb --lib --test api --test typed --test processes --no-fail-fast
+
+  kotlin:
+    name: kotlin-${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-24.04
+          - name: macos
+            os: macos-latest
+          - name: windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cd kotlin
+          ./gradlew --console=plain test
+
+  swift-linux:
+    name: swift-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - run: swift/build.sh
+      - run: swift test
+
+  # On the Mac itself, and in the simulator of an iPhone
+  swift:
+    name: swift
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - run: swift/build.sh macos ios-simulator
+      - run: swift test
+      - name: Test in the simulator
+        if: ${{ !cancelled() }}
+        run: |
+          phone=$(xcrun simctl list devices available --json |
+            jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][-1].udid')
+          xcodebuild test -scheme nmdb -destination "id=$phone" -skipMacroValidation -skipPackagePluginValidation
 
   compare:
     name: ${{ matrix.name }}

@@ -1,1 +1,8 @@
 /target/
+/.build/
+/.swiftpm/
+/Package.resolved
+/swift/CNmdb.xcframework/
+/kotlin/.gradle/
+/kotlin/.kotlin/
+/kotlin/**/build/

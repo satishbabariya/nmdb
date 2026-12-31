@@ -50,7 +50,7 @@ impl View {
     fn table(&self, class: &str) -> Result<TableRef> {
         let schema = self.database.schema();
         let Some(class) = schema.find(class.as_bytes()) else {
-            return Err(Error::new(code::NoSuchTable, format!("The database has no class {class:?}")));
+            return Err(no_class(class));
         };
         Ok(self.database.transaction().group().table_ref(class.table_key)) // Throws
     }
@@ -79,6 +79,18 @@ impl<'a> Dynamic<'a> {
     /// The names of the classes.
     pub fn classes(&self) -> Vec<String> {
         self.0.database.schema().iter().map(|class| String::from_utf8_lossy(&class.name).into_owned()).collect()
+    }
+
+    /// The names of the properties of a class.
+    pub fn properties(&self, class: &str) -> Result<Vec<String>> {
+        match self.0.database.schema().find(class.as_bytes()) {
+            Some(class) => Ok(class
+                .persisted_properties
+                .iter()
+                .map(|property| String::from_utf8_lossy(&property.name).into_owned())
+                .collect()),
+            None => Err(no_class(class)),
+        }
     }
 
     /// All objects of a class.
@@ -127,6 +139,10 @@ impl<'a> Dynamic<'a> {
             // Throws
         })
     }
+}
+
+fn no_class(class: &str) -> Error {
+    Error::new(code::NoSuchTable, format!("The database has no class {class:?}"))
 }
 
 /// The column of the primary key.

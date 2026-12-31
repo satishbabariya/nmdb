@@ -195,7 +195,7 @@ pub use nmdb_macros::Model;
 /// Objects without structs of the program: classes and properties are found by their names. See [`View::dynamic`].
 pub mod dynamic {
     pub use nmdb_core::api::{
-        Class, Dictionary, DictionaryMut, Dynamic, DynamicMut, FromValue, Iter, List, ListMut, Object, ObjectKey,
+        name_in_queries, Class, Dictionary, DictionaryMut, Dynamic, DynamicMut, FromValue, Iter, List, ListMut, Object, ObjectKey,
         ObjectMut, Property, Results, Set, SetMut, Type, Value,
     };
 }
