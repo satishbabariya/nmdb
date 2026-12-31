@@ -1102,3 +1102,25 @@ fn the_directory_can_be_deleted_while_the_database_is_open() -> Result<()> {
     }
     Ok(())
 }
+
+/// A query can come from the network. It must not use up the stack, which would end the program, or take forever.
+#[test]
+fn hostile_queries() -> Result<()> {
+    let directory = Directory::new("hostile");
+    let mut database = people(&directory);
+    let deep = |start: &str, end: &str, count: usize| format!("{}id == 1{}", start.repeat(count), end.repeat(count));
+    for (start, end) in [("!", ""), ("id + ", ""), ("id == 1 AND (id == 2 OR (", "))"), ("best.", ""), ("friends.", "")] {
+        assert!(names(&database, &deep(start, end, 100), &[]).is_ok(), "{start}");
+        let error = names(&database, &deep(start, end, 100_000), &[]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Query, "{start}");
+    }
+    // These are long, but not deep.
+    assert_eq!(names(&database, &deep("(", ")", 100_000), &[])?, ["Ada"]);
+    assert_eq!(names(&database, &deep("(", " AND id == 1)", 10_000), &[])?, ["Ada"]);
+
+    database.write(|tx| tx.dynamic_mut().create_with_key("Person", 4)?.set("name", &*"a".repeat(1000)).map(drop))?;
+    assert_eq!(names(&database, &format!("name LIKE '{}b'", "*a".repeat(400)), &[])?.len(), 0);
+    assert_eq!(names(&database, &format!("name LIKE[c] '{}*b'", "*A".repeat(400)), &[])?.len(), 0);
+    assert_eq!(names(&database, &format!("name LIKE[c] '{}'", "*A".repeat(400)), &[])?.len(), 1);
+    Ok(())
+}

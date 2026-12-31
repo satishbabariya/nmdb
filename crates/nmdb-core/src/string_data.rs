@@ -18,9 +18,9 @@
 /// `matchlike<has_alternate_pattern>` from the anonymous namespace: `*` matches any
 /// bytes and `?` one character. `alternate` is the pattern in the other case.
 pub(crate) fn like(text: &[u8], pattern: &[u8], alternate: Option<&[u8]>) -> bool {
-    // Where to go on after a mismatch: the text and the pattern after each `*`.
-    let mut textpos = Vec::new();
-    let mut patternpos = Vec::new();
+    // Where to go on after a mismatch: the text and the pattern after the last `*`. C++ also goes back to the ones before it. They can only give
+    // the last one less text, so they never help, and with many of them the search would not end.
+    let mut last_star = None;
     let mut p1 = 0; // position in text (haystack)
     let mut p2 = 0; // position in pattern (needle)
     loop {
@@ -28,9 +28,8 @@ pub(crate) fn like(text: &[u8], pattern: &[u8], alternate: Option<&[u8]>) -> boo
             (None, None) => return true,
             (None, Some(b'*')) if p2 == pattern.len() - 1 => return true,
             (Some(_), Some(b'*')) => {
-                textpos.push(p1);
                 p2 += 1;
-                patternpos.push(p2);
+                last_star = Some((p1, p2));
                 continue;
             }
             (Some(&c), Some(b'?')) => {
@@ -51,16 +50,13 @@ pub(crate) fn like(text: &[u8], pattern: &[u8], alternate: Option<&[u8]>) -> boo
         }
 
         // No match: let the last `*` take one more byte.
+        let Some((after_text, after_pattern)) = &mut last_star else { return false };
         if p1 == text.len() {
-            textpos.pop();
-            patternpos.pop();
-        }
-        let (Some(t), Some(&p)) = (textpos.last_mut(), patternpos.last()) else {
             return false;
-        };
-        *t += 1;
-        p1 = *t;
-        p2 = p;
+        }
+        *after_text += 1;
+        p1 = *after_text;
+        p2 = *after_pattern;
     }
 }
 
@@ -279,6 +275,10 @@ mod tests {
         assert!(like("aé", "a?"));
         assert!(!like("aé", "a??"));
         assert!(!like("abc", "ab"));
+        assert!(like("aaab", "*a*ab"));
+        assert!(like("éxé", "*x*?"));
+        // As in C++.
+        assert!(!like("a", "a**"));
     }
 
     #[test]

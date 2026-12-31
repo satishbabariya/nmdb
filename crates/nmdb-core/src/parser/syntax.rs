@@ -35,19 +35,22 @@ impl Tree {
 
     /// Whether the value is in the query string or in an argument.
     pub(crate) fn is_constant(&self, id: ExprId) -> bool {
-        match &self.exprs[id.0] {
-            Expr::Constant(_) | Expr::List(_) => true,
-            Expr::Operation { left, right, .. } => self.is_constant(*left) && self.is_constant(*right),
-            _ => false,
-        }
+        self.operands(id).all(|expr| matches!(expr, Expr::Constant(_) | Expr::List(_)))
     }
 
     pub(crate) fn is_list(&self, id: ExprId) -> bool {
-        match &self.exprs[id.0] {
-            Expr::List(_) => true,
-            Expr::Operation { left, right, .. } => self.is_list(*left) || self.is_list(*right),
-            _ => false,
-        }
+        self.operands(id).any(|expr| matches!(expr, Expr::List(_)))
+    }
+
+    /// The expression, or what is calculated with in it. A calculation can be too long for a recursive function.
+    fn operands(&self, id: ExprId) -> impl Iterator<Item = &Expr> {
+        let mut todo = vec![id];
+        core::iter::from_fn(move || loop {
+            match &self.exprs[todo.pop()?.0] {
+                Expr::Operation { left, right, .. } => todo.extend([*right, *left]),
+                expr => return Some(expr),
+            }
+        })
     }
 
     /// The quantifier of a property.
