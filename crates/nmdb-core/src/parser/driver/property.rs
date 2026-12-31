@@ -47,6 +47,9 @@ impl<'a> Driver<'a> {
     fn follow(&self, path: &Path, quantifier: Option<Quantifier>) -> Result<(LinkChain<'a>, usize)> {
         let mut chain = LinkChain::new(self.base_table, quantifier);
         for (ndx, item) in path.items.iter().enumerate() {
+            if chain.links.len() > MAX_LINKS {
+                return Err(too_many_links());
+            }
             if let PathItem::Key(name) = item {
                 let name = self.mapping.translate(chain.current_table, name)?;
                 if let Some(names) = name.strip_prefix(b"@links.") {

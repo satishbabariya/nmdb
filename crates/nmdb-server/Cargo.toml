@@ -1,0 +1,25 @@
+[package]
+name = "nmdb-server"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "A small server for nmdb: a database for each user of an app, over HTTP"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+base64 = "0.23"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false }
+getrandom = "0.4"
+nmdb = { path = "../nmdb" }
+nmdb-bridge = { path = "../nmdb-bridge" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower-http = { version = "0.7", features = ["cors", "fs"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros"] }
+ureq = { version = "3", default-features = false }

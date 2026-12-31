@@ -74,7 +74,7 @@ fn with_names(text: &str) -> Result<String> {
     Ok(out)
 }
 
-/// Answers a request.
+/// Answers a request. It is an error if the objects need more bytes than an answer can have.
 pub(crate) fn read(view: &View, classes: &Classes, message: &[u8]) -> Result<Vec<u8>> {
     let mut reader = Reader::new(message);
     let mut answer = Message::default();

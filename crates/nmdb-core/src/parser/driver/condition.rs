@@ -124,6 +124,10 @@ pub(super) fn describe_link(link: ObjLink, group: &crate::group::Group) -> Vec<u
 impl Driver<'_> {
     /// `QueryNode::visit`
     pub(super) fn condition(&mut self, id: ConditionId) -> Result<Query> {
+        self.deeper(|driver| driver.visit_condition(id))
+    }
+
+    fn visit_condition(&mut self, id: ConditionId) -> Result<Query> {
         let mut condition = self.tree.take_condition(id);
         let query = match &mut condition {
             Condition::Taken => unreachable!("a condition is not in itself"),
@@ -195,6 +199,10 @@ impl Driver<'_> {
 
     /// `ExpressionNode::visit(driver, hint)`: the expression for a value. A constant gets the type `hint`, if it can.
     fn expr(&mut self, id: ExprId, hint: i32) -> Result<Subexpr> {
+        self.deeper(|driver| driver.visit_expr(id, hint))
+    }
+
+    fn visit_expr(&mut self, id: ExprId, hint: i32) -> Result<Subexpr> {
         let mut expr = self.tree.take_expr(id);
         let expression = match &mut expr {
             Expr::Taken => unreachable!("an expression is not in itself"),

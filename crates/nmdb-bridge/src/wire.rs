@@ -119,6 +119,10 @@ pub(crate) fn invalid(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidArgument, message)
 }
 
+pub(crate) fn too_large() -> Error {
+    Error::new(ErrorKind::TooLarge, "The result is too large. A query can have a limit")
+}
+
 /// Takes the parts of a message from its start.
 #[derive(Clone)]
 pub struct Reader<'a>(&'a [u8]);
@@ -163,6 +167,11 @@ impl<'a> Reader<'a> {
         core::str::from_utf8(self.bytes()?).map_err(|_| invalid("A text is not valid UTF-8"))
     }
 
+    /// What was not taken yet.
+    pub fn rest(&self) -> &'a [u8] {
+        self.0
+    }
+
     pub fn end(&self) -> Result<()> {
         if self.0.is_empty() { Ok(()) } else { Err(invalid("A message between the languages is too long")) }
     }
@@ -203,6 +212,10 @@ impl Message {
         self.0.push(value);
     }
 
+    pub fn u16(&mut self, value: u16) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
     pub fn u32(&mut self, value: u32) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
@@ -213,8 +226,7 @@ impl Message {
 
     /// A number of elements or bytes.
     pub fn len(&mut self, len: usize) -> Result<()> {
-        let too_large = |_| Error::new(ErrorKind::TooLarge, "The result is too large. A query can have a limit");
-        self.u32(len.try_into().map_err(too_large)?);
+        self.u32(len.try_into().map_err(|_| too_large())?);
         Ok(())
     }
 

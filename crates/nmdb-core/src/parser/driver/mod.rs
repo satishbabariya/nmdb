@@ -43,9 +43,37 @@ struct Driver<'a> {
     args: &'a Arguments<'a>,
     mapping: KeyPathMapping,
     tree: Tree,
+    /// How many conditions and expressions the current one is in.
+    depth: usize,
+}
+
+/// A query from the network must not use up the stack, which would end the program. C++ has no such limits. They are for a thread with 512 KiB,
+/// and for one with 2 MiB in a build for debugging.
+const MAX_DEPTH: usize = 100;
+const MAX_LINKS: usize = 100;
+/// The properties in all `SORT` and `DISTINCT` of a query. Each of them needs time and memory for each object.
+const MAX_SORT: usize = 32;
+
+fn too_many_links() -> Error {
+    error_text(QueryError::Query, b"A path in the query has too many links")
+}
+
+fn too_deep() -> Error {
+    error_text(QueryError::Query, b"The conditions of the query are too deep in each other")
 }
 
 impl<'a> Driver<'a> {
+    /// Goes one level deeper for `visit`.
+    fn deeper<T>(&mut self, visit: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.depth == MAX_DEPTH {
+            return Err(too_deep());
+        }
+        self.depth += 1;
+        let result = visit(self);
+        self.depth -= 1;
+        result
+    }
+
     fn group(&self) -> &'a Group {
         self.base_table.group()
     }
@@ -54,7 +82,7 @@ impl<'a> Driver<'a> {
 /// `Table::query(text, args, mapping)`
 pub(crate) fn table_query(table: &Table, text: &[u8], args: &Arguments, mapping: KeyPathMapping) -> Result<Query> {
     let parsed = parse(text, args)?;
-    let mut driver = Driver { base_table: table, args, mapping, tree: parsed.tree };
+    let mut driver = Driver { base_table: table, args, mapping, tree: parsed.tree, depth: 0 };
     driver.tree.canonicalize(parsed.condition);
     let mut query = driver.condition(parsed.condition)?;
     query.ordering = driver.ordering(&parsed.clauses)?.map(Arc::new);

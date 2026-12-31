@@ -1,5 +1,7 @@
 //! `LinkMap`: the links that a property of linked objects follows from the objects of a table.
 
+use core::cell::Cell;
+
 use super::path::{ColumnKey, Elem};
 use super::*;
 use crate::array::Array;
@@ -14,7 +16,18 @@ use crate::obj::Obj;
 use crate::obj_list::ObjList;
 use crate::table::columns::{get_opposite_column, get_opposite_table};
 use crate::table::Table;
+use crate::throw::{throw, Class};
 use crate::types::{Mixed, TableRef};
+
+/// How many links to follow from one object, if the path has more than one. Each step can multiply them, so that a short query from the network
+/// could use all the memory. C++ has no such limit.
+const MAX_VISITS: usize = 1 << 20;
+
+fn check_visits(visits: usize) {
+    if visits > MAX_VISITS {
+        throw(Class::InvalidQueryError, 1009, b"A path in the query leads to too many objects");
+    }
+}
 
 /// `LinkMap`
 #[derive(Default)]
@@ -27,6 +40,8 @@ pub(crate) struct LinkMap {
     only_unary_links: bool,
     /// The leaf of the first link column in the cluster that is searched.
     leaf: Option<Leaf>,
+    /// The links that were followed from the current object
+    visits: Cell<usize>,
 }
 
 impl Clone for LinkMap {
@@ -38,6 +53,7 @@ impl Clone for LinkMap {
             tables: self.tables.clone(),
             only_unary_links: self.only_unary_links,
             leaf: None,
+            visits: Cell::default(),
         }
     }
 }
@@ -221,6 +237,10 @@ impl LinkMap {
         if key < 0 {
             return true;
         }
+        if self.keys.len() > 1 {
+            self.visits.set(self.visits.get() + 1);
+            check_visits(self.visits.get());
+        }
         if column == self.keys.len() {
             return f(key);
         }
@@ -274,6 +294,7 @@ impl LinkMap {
 
     /// `map_links(column, row, f)`: the first hop reads the leaf of the cluster.
     fn map_links_row(&self, column: usize, row: usize, f: &mut dyn FnMut(i64) -> bool) {
+        self.visits.set(0);
         let ty = self.link_types[column];
         let key = &self.keys[column];
         let col = key.col;
@@ -337,6 +358,7 @@ impl LinkMap {
             let link_table = get_opposite_table(origin, origin_col);
             let link_col = get_opposite_column(origin, origin_col);
             for k in keys {
+                check_visits(ret.len());
                 let obj = table(&link_table).clusters.get(k); // Throws
                 if is_collection(link_col) {
                     let links = obj.link_collection(link_col).expect("the column has a collection of links");
@@ -348,6 +370,7 @@ impl LinkMap {
         } else {
             let target = table(&self.tables[column + 1]);
             for k in keys {
+                check_visits(ret.len());
                 let obj: Obj = target.clusters.get(k); // Throws
                 let count = obj.backlink_count_from(origin, origin_col);
                 for i in 0..count {

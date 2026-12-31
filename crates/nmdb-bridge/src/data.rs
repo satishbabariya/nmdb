@@ -6,7 +6,7 @@ use nmdb::dynamic::{Object, ObjectMut, Value};
 use nmdb::{ErrorKind, View};
 
 use crate::schema::{Classes, Collection, Field, Kind};
-use crate::wire::{invalid, tag, Message, Reader};
+use crate::wire::{invalid, tag, too_large, Message, Reader};
 use crate::{Error, Result};
 
 /// What a property has.
@@ -39,7 +39,7 @@ impl PartialEq for Data<'_> {
 
 /// Reads all properties of an object.
 fn read_object<'a>(object: &Object<'a>, classes: &Classes, class: usize) -> Result<Vec<Data<'a>>> {
-    classes.0[class].fields.iter().map(|field| read_field(object, classes, field)).collect()
+    classes.all[class].fields.iter().map(|field| read_field(object, classes, field)).collect()
 }
 
 fn read_field<'a>(object: &Object<'a>, classes: &Classes, field: &Field) -> Result<Data<'a>> {
@@ -89,16 +89,16 @@ pub(crate) fn send_object(message: &mut Message, view: &View, classes: &Classes,
 }
 
 fn send_fields(message: &mut Message, view: &View, classes: &Classes, class: usize, data: &[Data]) -> Result<()> {
-    data.iter().zip(&classes.0[class].fields).try_for_each(|(data, field)| send(message, view, classes, field.kind, data))
+    data.iter().zip(&classes.all[class].fields).try_for_each(|(data, field)| send(message, view, classes, field.kind, data))
 }
 
 fn send(message: &mut Message, view: &View, classes: &Classes, kind: Kind, data: &Data) -> Result<()> {
-    match (data, kind) {
+    let result = match (data, kind) {
         (Data::Value(Value::Link(key)), Kind::Link(class)) => {
             let Some(object) = view.dynamic().get(*key)? else {
                 return Err(Error::new(ErrorKind::NotFound, "A link is to an object that does not exist"));
             };
-            message.value(object.get(&classes.0[class].key()?.name)?)
+            message.value(object.get(&classes.all[class].key()?.name)?)
         }
         (Data::Value(value), _) => message.value(*value),
         (Data::List(elements), _) => {
@@ -119,7 +119,11 @@ fn send(message: &mut Message, view: &View, classes: &Classes, kind: Kind, data:
             send_fields(message, view, classes, class, fields)
         }
         (Data::Part(_), _) => unreachable!("only a property for parts was read as one"),
+    };
+    if message.0.len() > classes.max_answer {
+        return Err(too_large());
     }
+    result
 }
 
 /// Reads an object from a message. The links are to objects of `view`.
@@ -143,7 +147,7 @@ pub(crate) fn receive_object<'a>(reader: &mut Reader<'a>, view: &View, classes: 
             }
         })
     };
-    classes.0[class].fields.iter().map(receive_field).collect()
+    classes.all[class].fields.iter().map(receive_field).collect()
 }
 
 fn receive<'a>(reader: &mut Reader<'a>, view: &View, classes: &Classes, kind: Kind) -> Result<Data<'a>> {
@@ -159,7 +163,7 @@ fn receive<'a>(reader: &mut Reader<'a>, view: &View, classes: &Classes, kind: Ki
     if value == Value::Null {
         return Ok(Data::Value(value));
     }
-    let class = &classes.0[class].name;
+    let class = &classes.all[class].name;
     match view.dynamic().find(class, value)? {
         Some(object) => Ok(Data::Value(Value::Link(object.key()))),
         None => Err(Error::new(ErrorKind::NotFound, format!("There is no {class:?} with the primary key {value:?} for a link"))),
@@ -168,7 +172,7 @@ fn receive<'a>(reader: &mut Reader<'a>, view: &View, classes: &Classes, kind: Ki
 
 /// Changes the properties that are not as in `data`. The primary key must be the same.
 pub(crate) fn write_object(object: &mut ObjectMut, classes: &Classes, class: usize, data: &[Data]) -> Result<()> {
-    for (field, new) in classes.0[class].fields.iter().zip(data) {
+    for (field, new) in classes.all[class].fields.iter().zip(data) {
         let old = read_field(object.view(), classes, field)?;
         if old == *new {
             continue;
