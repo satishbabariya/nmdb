@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notes</title>
+<style>
+  :root { color-scheme: light dark; font: 17px/1.5 system-ui, sans-serif; --line: color-mix(in srgb, CanvasText 18%, transparent); }
+  body { max-width: 38rem; margin: 2rem auto; padding: 0 1rem; }
+  header, fieldset { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+  h1 { margin: 0 auto 0 0; }
+  input, button { font: inherit; padding: .4rem .7rem; border-radius: .4rem; border: 1px solid var(--line); }
+  input { flex: 1; min-width: 10rem; }
+  fieldset { border: 0; padding: 0; }
+  form, #search { margin: 1rem 0; }
+  #search { width: 100%; box-sizing: border-box; }
+  ul { list-style: none; padding: 0; border-top: 1px solid var(--line); }
+  li { display: flex; gap: .7rem; align-items: center; padding: .5rem 0; border-bottom: 1px solid var(--line); }
+  li span { flex: 1; overflow-wrap: anywhere; }
+  li time { opacity: .6; font-size: .85rem; }
+  li button { border: 0; background: none; cursor: pointer; }
+  #problem:not(:empty) { padding: .6rem; border: 1px solid #c33; border-radius: .4rem; }
+</style>
+<header>
+  <h1>Notes</h1>
+  <button id="export">Save a copy</button>
+</header>
+<form id="add">
+  <fieldset id="fields" disabled>
+  <input name="title" aria-label="A new note" placeholder="A new note" required autocomplete="off">
+  <button>Add</button>
+  </fieldset>
+</form>
+<input id="search" type="search" aria-label="Search" placeholder="Search">
+<p id="count" role="status"></p>
+<ul id="notes"></ul>
+<p id="problem" role="alert"></p>
+<script type="module">
+  import { openDatabase } from "../src/nmdb.js";
+
+  const get = (id) => document.getElementById(id);
+  const show = (error) => (get("problem").textContent = error.message);
+  addEventListener("unhandledrejection", (event) => show(event.reason));
+
+  const db = await openDatabase("notes", {
+    version: 1,
+    classes: {
+      Note: {
+        properties: {
+          id: { type: "uuid", key: true },
+          title: "string",
+          isPinned: "bool",
+          created: "date",
+        },
+      },
+    },
+  });
+  // Without this, a browser can delete the data when it needs the space.
+  navigator.storage.persist?.();
+
+  function row(note) {
+    const pin = Object.assign(document.createElement("button"), { textContent: note.isPinned ? "★" : "☆", title: note.isPinned ? "Unpin" : "Pin" });
+    pin.onclick = () => db.write({ update: "Note", value: { id: note.id, isPinned: !note.isPinned } });
+    const title = Object.assign(document.createElement("span"), { textContent: note.title });
+    const time = Object.assign(document.createElement("time"), { dateTime: note.created, textContent: new Date(note.created).toLocaleDateString() });
+    const remove = Object.assign(document.createElement("button"), { textContent: "✕", title: "Delete" });
+    remove.onclick = () => db.write({ delete: "Note", key: note.id });
+    const li = document.createElement("li");
+    li.append(pin, title, time, remove);
+    return li;
+  }
+
+  // The list is drawn again after each change, also by another tab.
+  let stop = () => {};
+  function search(text) {
+    stop();
+    const found = text ? { where: "title CONTAINS[c] $0", arguments: [text] } : {};
+    stop = db.live(
+      [{ from: "Note", ...found, sort: ["-isPinned", "-created"], limit: 200 }, { from: "Note", ...found, count: true }],
+      ([{ rows }, { count }]) => {
+        get("notes").replaceChildren(...rows.map(row));
+        get("count").textContent = count === 1 ? "1 note" : `${count} notes`;
+      },
+      show,
+    );
+  }
+  search("");
+  get("search").oninput = (event) => search(event.target.value.trim());
+
+  get("add").onsubmit = async (event) => {
+    event.preventDefault();
+    const { title } = event.target.elements;
+    await db.write({ insert: "Note", value: { id: crypto.randomUUID(), title: title.value, isPinned: false, created: new Date() } });
+    title.value = "";
+  };
+  get("fields").disabled = false;
+
+  get("export").onclick = async () => {
+    const link = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([await db.export()])), download: "notes.nmdb" });
+    link.click();
+    URL.revokeObjectURL(link.href);
+  };
+</script>
+</html>

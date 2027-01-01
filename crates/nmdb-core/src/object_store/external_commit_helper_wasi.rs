@@ -40,6 +40,8 @@ impl ExternalCommitHelper {
 
     pub(crate) fn notify_others(&self) {
         let mut changed = CHANGED.lock().unwrap_or_else(PoisonError::into_inner);
+        // A program that only writes never asks for changes.
+        changed.retain(|known| known.strong_count() > 0);
         let on_change = Arc::downgrade(&self.on_change);
         if !changed.iter().any(|known| known.ptr_eq(&on_change)) {
             changed.push(on_change);

@@ -8,15 +8,19 @@ rest, with names as texts, is `nmdb::dynamic`.
 as bytes (the format is in its `wire.rs`), through `crates/nmdb-c` for Swift and `crates/nmdb-jni` for Kotlin. A change of the format needs one in
 `Wire.swift` and `Wire.kt`. Their guides have examples, which `GuideTests.swift` and `GuideTest.kt` run.
 
-`crates/nmdb-server` is a prototype of a server: a database for each user, over HTTP. It makes JSON of the bytes of `nmdb-bridge`. Its client for
-JavaScript is `src/nmdb.js`, which `tests/server.rs` runs in Node.js.
+`web/` is the version for web browsers. `crates/nmdb-web` is the engine for it as WebAssembly, with JSON in and out, and the JavaScript in `web/src`
+has the file, the worker and the tabs. The system for the engine is `crates/nmdb-core/src/system/wasi.rs`.
+
+`crates/nmdb-server` is a prototype of a server: a database for each user, over HTTP. Its client for JavaScript is `src/nmdb.js`, which
+`tests/server.rs` runs in Node.js. The JSON for it and for `web/` is in `crates/nmdb-json`, which makes it of the bytes of `nmdb-bridge`.
 
 ## What decides if a change is right
 
 - `cargo test --release --workspace` runs the tests of this repository.
 - `cargo build --release -p nmdb-c && swift test` runs those for Swift on Linux. On a Mac, run `swift/build.sh macos` first.
 - `cd kotlin && ./gradlew test` runs those for Kotlin.
-- `web/cargo.sh test --release -p nmdb-core -p nmdb --lib --test api --test typed` runs those of the engine as WebAssembly. It needs Node.js 24.
+- `web/cargo.sh test --release -p nmdb-core -p nmdb -p nmdb-bridge --lib --test api --test typed --test store` runs those of the engine as
+  WebAssembly. It needs Node.js 24. `web/build.sh && cd web && npm test` runs those in browsers.
 - The engine must write the same files as Realm Core 14.14 in C++, byte for byte, except for bytes that nothing uses. That comparison needs the
   C++ source, so it is in [realm-rust](https://github.com/satishbabariya/realm-rust), which has this repository as the submodule `nmdb/`. The
   job `compare` runs `make verify` there with your commit. To run it yourself, check out realm-rust with its submodules, put your commit in

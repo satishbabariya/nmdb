@@ -590,6 +590,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nmdb-web"
+version = "0.0.0"
+dependencies = [
+ "nmdb-bridge",
+ "nmdb-json",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "notes"
 version = "0.1.0"
 dependencies = [

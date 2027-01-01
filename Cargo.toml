@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/nmdb-core", "crates/nmdb-macros", "crates/nmdb", "crates/nmdb-bridge", "crates/nmdb-c", "crates/nmdb-jni", "crates/nmdb-json", "crates/nmdb-server", "examples/notes"]
+members = ["crates/nmdb-core", "crates/nmdb-macros", "crates/nmdb", "crates/nmdb-bridge", "crates/nmdb-c", "crates/nmdb-jni", "crates/nmdb-json", "crates/nmdb-server", "crates/nmdb-web", "examples/notes"]
 
 [profile.release]
 # A number that wraps around without notice can make a file that looks right and is not.
