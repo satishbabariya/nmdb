@@ -1,0 +1,92 @@
+name: release
+
+# Publishes the version in `Cargo.toml`. Only Satish decides when: a version on crates.io can never be changed or deleted.
+#
+# The environment `release` has the secrets `CARGO_REGISTRY_TOKEN` and `NPM_TOKEN`, and should allow only the branch `main`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to publish, such as 0.1.0
+        required: true
+
+concurrency: release
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check the version in all places
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ]
+          [ "$(grep -cF "version = \"$VERSION\"" Cargo.toml)" = 1 ]
+          [ "$(grep -cF "version = \"=$VERSION\"" Cargo.toml)" = 2 ]
+          [ "$(jq -r .version web/package.json)" = "$VERSION" ]
+          [ "$(jq -r .version web/package-lock.json)" = "$VERSION" ]
+          grep -qxF "## $VERSION" CHANGELOG.md
+      - run: |
+          rustup toolchain install stable --profile minimal --target wasm32-wasip1 --component rust-src
+          rustup default stable
+      - run: cargo package --locked -p nmdb-core -p nmdb-macros -p nmdb
+      - run: web/build.sh && cd web && npm pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: web/*.tgz
+          if-no-files-found: error
+
+  # The job before has compiled the same code, so nothing but cargo itself runs next to the token.
+  crates:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo publish --locked --no-verify -p nmdb-core -p nmdb-macros -p nmdb
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  # The package waits at npm until an owner approves it there.
+  npm:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+      - run: npm stage publish ./nmdb-*.tgz
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  tag:
+    needs: [crates, npm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          awk -v title="## $VERSION" '$0 == title { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "nmdb $VERSION" --notes-file "$RUNNER_TEMP/notes.md"

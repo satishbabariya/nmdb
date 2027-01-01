@@ -6,8 +6,17 @@ The guides are in [`crates/nmdb`](crates/nmdb) for Rust, [`swift`](swift) for Sw
 JavaScript in browsers.
 [`examples/notes`](examples/notes) is a whole program that uses it: notes in the terminal and in the browser.
 
-**It is not finished.** The API will change, and it is not on crates.io. It runs on Linux, macOS, Windows, iOS and
-Android, and in web browsers.
+**It is a first version.** The API will change between 0.1 and 1.0, but files stay readable. It runs on Linux, macOS, Windows, iOS and Android, and
+in web browsers. The tests run on all of them, but with an emulator and a simulator, and not on real phones yet.
+
+| For | How to get it |
+|---|---|
+| Rust | `cargo add nmdb` |
+| Web browsers | `npm install nmdb` |
+| Swift, Kotlin | from this repository: the guides show how to build it. Packages come later |
+| A server | from this repository. It is a prototype |
+
+[CHANGELOG.md](CHANGELOG.md) has the changes of each version.
 
 - **A struct is a class of objects, and a closure is a condition of a query.** The compiler finds a wrong name or type in either.
 - **Screens follow the data.** In SwiftUI and Compose, a view with a query is drawn again when its results change.

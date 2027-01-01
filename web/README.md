@@ -3,10 +3,14 @@
 A database in the storage of the browser. It is the same engine and the same file as on computers and phones, as WebAssembly. Nothing leaves the
 browser: there is no server, and no connection is needed.
 
-**This is a first version.** The API will change, and it is not on npm.
+**This is a first version.** The API will change between 0.1 and 1.0, but files stay readable.
+
+```
+npm install nmdb
+```
 
 ```js
-import { openDatabase } from "./web/src/nmdb.js";
+import { openDatabase } from "nmdb";
 
 const db = await openDatabase("notes", {
   version: 1,
@@ -54,9 +58,10 @@ Then open `http://localhost:8000/example/` in two tabs.
 
 ## For your own app
 
-- Copy `src` and `nmdb.wasm`, next to each other, to your site. Bundlers such as Vite find both by the `new URL(…, import.meta.url)` in the code.
+- Bundlers such as Vite find the worker and `nmdb.wasm` by the `new URL(…, import.meta.url)` in the code. Without a bundler, copy `src` and `nmdb.wasm`
+  of the package, next to each other, to your site, and import `src/nmdb.js`.
   `nmdb.wasm` has 3.5 MB, and about 1.1 MB when the server compresses it.
-- Keep `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES`, which `web/build.sh` makes, with the files that you copy.
+- Keep `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES`, with the files that you copy.
 - The page needs HTTPS, or `localhost`. It needs no special headers. With a content security policy, it needs `script-src 'wasm-unsafe-eval'` and
   `worker-src 'self'`.
 - It needs a browser from 2023 or newer, such as Chrome 108, Firefox 114 or Safari 16.4. In a private window, some have no place for files:

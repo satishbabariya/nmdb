@@ -42,12 +42,11 @@ fn main() -> nmdb::Result<()> {
 
 ## How to use it
 
-It is not on crates.io. Until it is, name the repository:
-
-```toml
-[dependencies]
-nmdb = { git = "https://github.com/satishbabariya/nmdb" }
+```sh
+cargo add nmdb
 ```
+
+It is a first version: the API will change between 0.1 and 1.0, but files stay readable.
 
 It needs Rust 1.89 or later, and runs on Linux, macOS, Windows (10, version 1803, or later), iOS and Android. It needs no C or C++ library but that of the system.
 

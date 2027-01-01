@@ -37,7 +37,9 @@ module needs a line in `modules.rs`, and an item that only the C API uses is not
 - "Realm" is a trademark of MongoDB, Inc. Do not use it in names or messages. A comment can name the C++ file that code comes from, and NOTICE
   and THIRD-PARTY-NOTICES must stay.
 - libstdc++ is under the GPL: copy its behaviour where a file depends on it, never its source.
-- Do not publish to crates.io or another registry of packages until Satish says so.
+- Do not publish to crates.io or another registry of packages until Satish says so. That is the workflow `release`: it publishes the crates and
+  sends the package of `web/` to npm, where Satish approves it. Each version needs the same number in `Cargo.toml` (three times), in
+  `web/package.json` with its lock file, and in `CHANGELOG.md`.
 
 ## Words in the comments
 
