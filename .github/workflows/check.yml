@@ -52,6 +52,22 @@ jobs:
         if: ${{ !cancelled() && matrix.check }}
         run: cargo check --release -p nmdb --target "$CHECK"
 
+  # The crates as they would be on crates.io, and the oldest version of Rust that they say they work with
+  crates:
+    name: crates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          oldest=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          rustup toolchain install stable "$oldest" --profile minimal
+          rustup default stable
+          echo "OLDEST=$oldest" >> "$GITHUB_ENV"
+      - run: cargo "+$OLDEST" check --locked -p nmdb
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p nmdb
+      - run: cargo package --locked -p nmdb-core -p nmdb-macros -p nmdb
+
   # The engine as WebAssembly, in Node.js
   wasm:
     name: wasm

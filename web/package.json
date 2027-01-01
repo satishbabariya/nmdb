@@ -4,6 +4,12 @@
   "private": true,
   "description": "A database for web browsers, which keeps objects, links and live queries in one file",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/satishbabariya/nmdb.git",
+    "directory": "web"
+  },
+  "keywords": ["database", "browser", "offline", "opfs", "webassembly"],
   "type": "module",
   "exports": {
     "types": "./src/nmdb.d.ts",
@@ -11,7 +17,9 @@
   },
   "files": [
     "src",
-    "nmdb.wasm"
+    "nmdb.wasm",
+    "NOTICE",
+    "THIRD-PARTY-NOTICES"
   ],
   "scripts": {
     "build": "./build.sh",

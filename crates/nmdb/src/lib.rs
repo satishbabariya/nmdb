@@ -103,6 +103,58 @@
 //! # }
 //! ```
 //!
+//! # When the structs change
+//!
+//! If a field is added, goes away or gets another type, open the database with a higher version. Fields with the same name and type keep their
+//! values. A new one is `None`, zero or empty in the old objects, if a function does not give it a value:
+//!
+//! ```
+//! # use nmdb::{Config, Model};
+//! # let directory = std::env::temp_dir().join(format!("nmdb-doc-version-{}", std::process::id()));
+//! # std::fs::create_dir_all(&directory).unwrap();
+//! # let path = directory.join("people.nmdb");
+//! # {
+//! # #[derive(Model)]
+//! # struct Person { #[key] id: i64, first: String, last: String }
+//! # let mut database = Config::new(&path).model::<Person>().open()?;
+//! # database.write(|tx| tx.put(&Person { id: 1, first: "Ada".into(), last: "Lovelace".into() }).map(|_| ()))?;
+//! # }
+//! #[derive(Model)]
+//! struct Person {
+//!     #[key]
+//!     id: i64,
+//!     name: String, // was `first` and `last` in the version before
+//! }
+//!
+//! let database = Config::new(&path).model::<Person>().schema_version(1).migration(|old, new| {
+//!     for person in &old.dynamic().all("Person")? {
+//!         let person = person?;
+//!         let name = format!("{} {}", person.get::<&str>("first")?, person.get::<&str>("last")?);
+//!         if let Some(mut person) = new.find_mut::<Person>(person.get("id")?)? {
+//!             person.set_name(&name)?;
+//!         }
+//!     }
+//!     Ok(())
+//! }).open()?;
+//! # assert_eq!(database.find::<Person>(1)?.unwrap().name()?, "Ada Lovelace");
+//! # drop(database);
+//! # std::fs::remove_dir_all(directory).unwrap();
+//! # nmdb::Result::Ok(())
+//! ```
+//!
+//! [`Migration::rename_property`] is for a field that only got another name.
+//!
+//! # Encryption
+//!
+//! [`Config::encryption_key`] encrypts the file with a key of 64 bytes, which every program that opens it needs. Make it of random bytes, and keep
+//! it where the system keeps secrets. Without the key, nobody can read the file, and nmdb has no way to get it back.
+//!
+//! # Files
+//!
+//! Next to `people.nmdb`, nmdb makes `people.nmdb.lock`, `people.nmdb.note` and the folder `people.nmdb.management`, with which programs wait for each
+//! other. They have no data, but must stay there while a program has the database open. For a backup, [`Database::write_copy`] makes a copy of the
+//! database, also while others use it.
+//!
 //! # Errors
 //!
 //! An [`Error`] has a kind, so that a program can decide what to do:
@@ -111,7 +163,7 @@
 //! # fn f(config: nmdb::Config) -> nmdb::Result<()> {
 //! match config.open() {
 //!     Ok(database) => println!("version {}", database.schema_version()),
-//!     Err(error) if error.kind() == nmdb::ErrorKind::WrongKey => println!("This is not the right password."),
+//!     Err(error) if error.kind() == nmdb::ErrorKind::WrongKey => println!("This is not the key of the file."),
 //!     Err(error) => return Err(error),
 //! }
 //! # Ok(())
