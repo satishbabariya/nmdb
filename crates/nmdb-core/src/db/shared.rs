@@ -486,6 +486,8 @@ pub(super) struct VersionManager {
 /// The version list as far as it is in memory. A lock file has a map of its own for it, which grows with the list.
 struct Mapped {
     map: Option<MapBase>,
+    /// Without a file, a list that has grown is in a copy of the session, and the list in that one is not used any more.
+    copy: Vec<Cell<u64>>,
     info: NonNull<SharedInfo>,
     /// The number of entries that are in memory.
     entries: u32,
@@ -511,6 +513,16 @@ impl Mapped {
         self.map = Some(map);
         Ok(())
     }
+
+    /// Makes room for so many `entries`, which are more than now, where there is no file.
+    fn move_to_copy(&mut self, entries: u32) {
+        let mut copy = vec![Cell::new(0u64); SharedInfo::size_with(entries).div_ceil(size_of::<u64>())];
+        let to = NonNull::new(copy.as_mut_ptr()).expect("a vector has an address").cast::<SharedInfo>();
+        // SAFETY: the old memory has as many bytes as the old number of entries needs, and the new one has more. Who uses the list has the mutex
+        // of this, so nobody changes it now.
+        unsafe { to.cast::<u8>().copy_from_nonoverlapping(self.info.cast(), SharedInfo::size_with(self.entries)) };
+        (self.info, self.entries, self.copy) = (to, entries, copy);
+    }
 }
 
 fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -520,7 +532,7 @@ fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl VersionManager {
     /// `std::make_unique<FileVersionManager>(file, mutex)` or `std::make_unique<InMemoryVersionManager>(info, mutex)`
     pub(super) fn new(session: &Arc<Session>) -> Result<Arc<Self>, Error> {
-        let mut mapped = Mapped { map: None, info: NonNull::from(&***session), entries: session.readers.entries.get() };
+        let mut mapped = Mapped { map: None, copy: Vec::new(), info: NonNull::from(&***session), entries: session.readers.entries.get() };
         if let Some(file) = session.file() {
             // The file grows before the number of entries does, and both need this mutex.
             let _lock = session.version_list_mutex().lock(); // Throws
@@ -665,12 +677,14 @@ impl VersionManager {
             return;
         }
         // expand_version_list(). C++ writes behind the object if there is no file.
-        let Some(file) = self.session.file() else {
-            panic!("the version list of a database without a file is full");
-        };
         let entries = mapped.versions().head().entries.get().wrapping_add(32);
-        prealloc(file, SharedInfo::size_with(entries) as i64).or_throw();
-        mapped.remap(file, entries).or_throw();
+        match self.session.file() {
+            Some(file) => {
+                prealloc(file, SharedInfo::size_with(entries) as i64).or_throw();
+                mapped.remap(file, entries).or_throw();
+            }
+            None => mapped.move_to_copy(entries),
+        }
         mapped.versions().reserve(entries);
         mapped.versions().try_allocate_entry(top_ref, file_size, version);
     }

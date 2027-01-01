@@ -447,6 +447,36 @@ fn versions() -> Result<()> {
     Ok(())
 }
 
+/// The list of versions has to grow for these.
+#[test]
+fn many_versions_at_the_same_time() -> Result<()> {
+    let directory = Directory::new("many-versions");
+    let mut database = people(&directory);
+    let mut frozen = Vec::new();
+    for count in 0..150 {
+        frozen.push(database.freeze()?);
+        database.write(|tx| tx.dynamic_mut().create_with_key("Person", 100 + count).map(drop))?;
+    }
+    for (count, frozen) in frozen.iter().enumerate() {
+        assert_eq!(frozen.dynamic().all("Person")?.len()?, 3 + count);
+    }
+    Ok(())
+}
+
+/// WebAssembly has no locks for files, so the second database could not know what the first does.
+#[cfg(target_os = "wasi")]
+#[test]
+fn a_file_is_open_by_one_path() -> Result<()> {
+    let directory = Directory::new("one-path");
+    let mut database = people(&directory);
+    let other = || Config::new(directory.0.join(".").join("test.nmdb")).class(person());
+    assert!(other().open().is_err() && other().in_memory().open().is_err());
+    database.write(|tx| tx.dynamic_mut().create_with_key("Person", 4).map(drop))?;
+    drop(database);
+    assert_eq!(other().open()?.dynamic().all("Person")?.len()?, 4);
+    Ok(())
+}
+
 #[test]
 fn values_of_every_type() -> Result<()> {
     let directory = Directory::new("types");

@@ -225,16 +225,22 @@ impl Opening<'_> {
         let Some(session) = self.open_lock_file()? else { return Ok(Attempt::Retry) };
         let _lock = session.control_mutex().lock(); // Throws
         let versions = VersionManager::new(&session)?;
-        // SAFETY: same contract.
-        let attempt = unsafe { self.attach(&session, &versions) }?;
-        if let Attempt::Done = attempt {
-            #[cfg(target_os = "wasi")]
-            if !session.claim(self.db.alloc.file())? {
-                // SAFETY: nothing uses the file yet.
-                unsafe { self.db.alloc.detach() };
+        // Before `attach`, which can change the file.
+        #[cfg(target_os = "wasi")]
+        {
+            let mut file = File::new();
+            let is_there = file.open(self.db.path(), Access::ReadOnly, Create::Never).is_ok();
+            if is_there && !session.claim(&file)? {
                 let message = [text!("The database is already open by another path: ").as_bytes(), self.db.path()].concat();
                 return Err(Error::new(Class::RuntimeError, code::IncompatibleSession, message));
             }
+        }
+        // SAFETY: same contract.
+        let attempt = unsafe { self.attach(&session, &versions) }?;
+        if let Attempt::Done = attempt {
+            // The file can be a new one.
+            #[cfg(target_os = "wasi")]
+            session.claim(self.db.alloc.file())?;
             self.db.version_manager.set(Some(versions));
             self.db.session.set(Some(session.clone()));
         }

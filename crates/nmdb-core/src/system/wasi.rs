@@ -50,6 +50,11 @@ pub(crate) fn read_at(file: &File, data: &mut [u8], pos: u64) -> io::Result<usiz
 }
 
 pub(crate) fn write_all_at(file: &File, mut data: &[u8], mut pos: u64) -> io::Result<()> {
+    let id = id_of(file)?;
+    let mut changed = lock(&CHANGED);
+    if !changed.contains(&id) {
+        changed.push(id);
+    }
     while !data.is_empty() {
         // SAFETY: `data` has as many bytes.
         let written = unsafe { libc::pwrite(file.as_raw_fd(), data.as_ptr().cast(), data.len(), pos as i64) };
@@ -80,8 +85,9 @@ pub(crate) fn unlock(_: &File) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn barrier(_: &File) -> bool {
-    false
+/// True if all changes are on the disk, so that no later one can come before them.
+pub(crate) fn barrier(file: &File) -> bool {
+    id_of(file).is_ok_and(|id| !lock(&CHANGED).contains(&id))
 }
 
 /// What makes a file another one than all others: the device, and the number there.
@@ -98,6 +104,9 @@ fn id_of(file: &File) -> io::Result<FileId> {
     };
     Ok((stat.st_dev, stat.st_ino))
 }
+
+/// The files with changes by [`write_all_at`] that may not be on the disk.
+static CHANGED: Mutex<Vec<FileId>> = Mutex::new(Vec::new());
 
 static CLAIMED: Mutex<Vec<FileId>> = Mutex::new(Vec::new());
 
@@ -173,8 +182,6 @@ enum Content {
         start: usize,
         size: usize,
         file: Arc<File>,
-        /// There are changes that may not be on the disk.
-        is_dirty: Cell<bool>,
         /// Why a change is not in the file.
         error: Cell<Option<i32>>,
     },
@@ -212,7 +219,7 @@ impl Memory {
             }
         };
         let start = (offset - part.offset) as usize;
-        Ok(Memory(Content::File { part, start, size, file: file.clone(), is_dirty: Cell::new(false), error: Cell::new(None) }))
+        Ok(Memory(Content::File { part, start, size, file: file.clone(), error: Cell::new(None) }))
     }
 
     /// Memory with zeros, which belongs to no file.
@@ -242,13 +249,12 @@ impl Memory {
 
     /// Someone changed `len` bytes at `start`, which this must have. [`flush`](Self::flush) says if they could not be written.
     pub(crate) fn written(&self, start: usize, len: usize) {
-        let Content::File { part, start: first, size, file, is_dirty, error } = &self.0 else { return };
+        let Content::File { part, start: first, size, file, error } = &self.0 else { return };
         assert!(start <= *size && len <= size - start, "the change is not in this memory");
         let start = first + start;
         let pos = part.offset + start as u64;
         // SAFETY: the part has these bytes, and there is no other thread that could change them.
         let bytes = unsafe { core::slice::from_raw_parts(part.addr().add(start), len) };
-        is_dirty.set(true);
         if let Err(failure) = write_all_at(file, bytes, pos) {
             error.set(Some(failure.raw_os_error().unwrap_or(libc::EIO)));
         }
@@ -275,10 +281,11 @@ impl Memory {
     /// Waits until the changes are on the disk.
     pub(crate) fn sync(&self, _: usize) -> io::Result<()> {
         self.flush()?;
-        if let Content::File { file, is_dirty, .. } = &self.0 {
-            if is_dirty.get() {
+        if let Content::File { file, part, .. } = &self.0 {
+            // This is for the whole file, so the other parts need no wait of their own.
+            if lock(&CHANGED).contains(&part.file) {
                 file.sync_data()?;
-                is_dirty.set(false);
+                lock(&CHANGED).retain(|id| *id != part.file);
             }
         }
         Ok(())
