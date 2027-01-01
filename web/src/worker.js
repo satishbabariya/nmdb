@@ -358,7 +358,12 @@ class Member {
     if (request !== "export") return this.#engine.call(request);
     if (!this.#file) throw new NmdbError("notAllowed", "A database in memory has no file");
     const bytes = new Uint8Array(this.#file.getSize());
-    this.#file.read(bytes, { at: 0 });
+    // A read that fails can give fewer bytes, without an error.
+    for (let at = 0; at < bytes.length; ) {
+      const count = this.#file.read(bytes.subarray(at), { at });
+      if (count === 0) throw new NmdbError("io", "The browser could not read the whole file");
+      at += count;
+    }
     return bytes;
   }
 
