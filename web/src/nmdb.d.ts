@@ -45,6 +45,8 @@ export interface RowsQuery extends Condition {
   sort?: string[];
   skip?: number;
   limit?: number;
+  /** For `count`, the types must know that it is `true`: write the query where it is used, or with `as const`. */
+  count?: never;
 }
 export interface RowQuery extends From {
   key: unknown;

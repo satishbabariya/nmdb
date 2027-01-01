@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use nmdb::Config;
 
-use crate::live::{Lives, Order};
+use crate::live::{Lives, Next, Order};
 use crate::store::Shared;
 use crate::Result;
 
@@ -27,10 +27,16 @@ impl Follower {
         self.wake(shared);
     }
 
-    /// Delivers the answers that a write changed. After an error, the next call tries again.
+    /// Delivers the answers that a write changed, or the error if that fails. The next call tries again then.
     pub fn wake(&self, shared: &Shared) {
         if let Some(lives) = &mut *self.0.borrow_mut() {
-            let _ = lives.turn(shared, &mut Context::from_waker(Waker::noop()));
+            loop {
+                match lives.turn(shared, &mut Context::from_waker(Waker::noop())) {
+                    Next::Wait => break,
+                    Next::GoOn => {}
+                    Next::TryAgain(error) => break lives.fail(&error),
+                }
+            }
         }
     }
 }

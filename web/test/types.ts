@@ -24,5 +24,10 @@ console.log(title, count, more, row?.id, value);
 await db.read({ where: "id == 1" });
 // @ts-expect-error
 (await db.read({ from: "Note", count: true })).rows;
+const counting = { from: "Note", count: true };
+// @ts-expect-error
+await db.read(counting);
+const counted = { from: "Note", count: true } as const;
+console.log((await db.read(counted)).count);
 // @ts-expect-error
 await db.write({ insert: "Note" });

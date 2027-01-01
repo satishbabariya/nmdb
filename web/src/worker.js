@@ -12,6 +12,8 @@ const IDLE = 1000;
 
 const fileName = (name) => `${encodeURIComponent(name)}.nmdb`;
 const lockName = (name) => `nmdb:${name}`;
+/** Each tab with the database shares it, also a hidden one that does not have the file. */
+const openLock = (name) => `nmdb-open:${name}`;
 const memberLock = (member) => `nmdb-member:${member}`;
 
 async function folder() {
@@ -52,6 +54,8 @@ class Member {
   #id = crypto.randomUUID();
   #name;
   #schema;
+  /** The same for all tabs with these classes, in whatever order they are */
+  #comparable;
   #version;
   #inMemory;
   #isVisible;
@@ -68,6 +72,9 @@ class Member {
   #waiting = null;
   /** After this, nothing works any more. */
   #end = null;
+  /** Gives back the lock that says that this tab has the database open, and waits until that is done. */
+  #giveBack = async () => {};
+  #closed;
 
   // Only for the leader
   #engine = null;
@@ -84,6 +91,7 @@ class Member {
   constructor({ name, schema, inMemory, isVisible }) {
     [this.#name, this.#inMemory, this.#isVisible] = [name, inMemory, isVisible];
     this.#schema = JSON.stringify(schema);
+    this.#comparable = JSON.stringify(schema, sorted);
     this.#version = schema.version ?? 0;
   }
 
@@ -95,6 +103,18 @@ class Member {
         resolve();
         return new Promise(() => {});
       });
+    });
+    await new Promise((resolve, reject) => {
+      const done = navigator.locks.request(openLock(this.#name), { mode: "shared" }, () => {
+        resolve();
+        return new Promise((release) => {
+          this.#giveBack = () => {
+            release();
+            return done;
+          };
+        });
+      });
+      done.catch(reject);
     });
     this.#channel = new BroadcastChannel(lockName(this.#name));
     this.#channel.onmessage = ({ data }) => this.#receive(data);
@@ -133,7 +153,7 @@ class Member {
 
   async close() {
     this.#stop(new NmdbError("closed", "The database is closed"));
-    await this.#leading;
+    await this.#closed;
   }
 
   /** Ends everything with this error. */
@@ -142,6 +162,7 @@ class Member {
     this.#fail(error);
     this.#waiting?.abort();
     this.#release?.();
+    this.#closed = Promise.resolve(this.#leading).then(() => this.#giveBack());
   }
 
   #fail(error) {
@@ -231,14 +252,14 @@ class Member {
 
   /** There is a leader. All tabs must have the same classes. */
   #meet({ leader, version, schema }) {
-    if (schema === this.#schema) this.#follow(leader);
+    if (schema === this.#comparable) this.#follow(leader);
     else if (version < this.#version) this.#channel.postMessage({ to: leader, retire: this.#version });
     else if (version > this.#version) this.#stop(outdated());
     else this.#stop(new NmdbError("otherClasses", "Another tab has the database open with other classes, but with the same version"));
   }
 
   #announce() {
-    this.#channel?.postMessage({ leader: this.#id, version: this.#version, schema: this.#schema });
+    this.#channel?.postMessage({ leader: this.#id, version: this.#version, schema: this.#comparable });
   }
 
   // The leader
@@ -397,9 +418,13 @@ class Member {
 
 const outdated = () => new NmdbError("outdated", "Another tab has a newer version of the app. Load this page again");
 
-/** Runs `body` with the lock of a database that no tab has open. */
+/** For `JSON.stringify`: the keys of each object in the order of the alphabet */
+const sorted = (_, value) =>
+  value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value;
+
+/** Runs `body` with a database that no tab has open. One that opens it waits until this is done. */
 function alone(name, body) {
-  return navigator.locks.request(lockName(name), { ifAvailable: true }, async (lock) => {
+  return navigator.locks.request(openLock(name), { ifAvailable: true }, async (lock) => {
     if (!lock) throw new NmdbError("inUse", "The database is open");
     return body(await folder());
   });
@@ -430,7 +455,7 @@ const tasks = {
         file.flush();
       } catch (error) {
         file.truncate(0);
-        throw error;
+        throw error.name === "QuotaExceededError" ? new NmdbError("noSpace", "The browser has no space for the database") : error;
       } finally {
         file.close();
       }

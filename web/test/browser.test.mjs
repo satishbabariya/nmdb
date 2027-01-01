@@ -109,6 +109,7 @@ for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
             { insert: "Note", value: { id: 2, title: "Bread" } },
           );
           const byDate = await db.read({ from: "Note", where: "created == $0 AND data == $1", arguments: [created, new Uint8Array([0, 1, 255])] });
+          await db.write({ expect: "Note", where: "created == $0 AND data == $1", arguments: [created, new Uint8Array([0, 1, 255])], count: 1 });
           return { results, count: byDate.rows.length };
         });
         assert.deepEqual(written, { results: [{ new: true }, { new: true }, { new: true }], count: 1 });
@@ -134,14 +135,17 @@ for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
           await fails(openDatabase("other", { classes: { A: {} } })),
           (await db.read({ from: "Note", count: true })).count,
           await new Promise((resolve) => db.live({ from: "Note", where: "nothing == 1" }, () => resolve("no error"), (error) => resolve(error.kind))),
+          await new Promise((resolve) => db.live([], resolve)),
           await new Promise((resolve) => db.live({ from: "Note" }, () => { throw new Error("mine"); }, (error) => resolve(error.message))),
         ]);
-        assert.deepEqual(kinds, ["duplicateKey", "query", "invalidRequest", "invalidRequest", 0, "query", "mine"]);
+        assert.deepEqual(kinds, ["duplicateKey", "query", "invalidRequest", "invalidRequest", 0, "query", [], "mine"]);
       }));
 
     test("live queries follow the changes of all tabs", () =>
       withTabs(async (newTab) => {
-        const [a, b] = [await newTab(), await newTab()];
+        // The order of the classes and properties makes no difference.
+        const turned = { classes: { Folder: SCHEMA.classes.Folder, Note: SCHEMA.classes.Note }, version: 1 };
+        const [a, b] = [await newTab(), await newTab(turned)];
         for (const page of [a, b]) {
           await page.evaluate(() => {
             globalThis.both = follow([{ from: "Note", count: true }, { from: "Note", max: "id" }]);
@@ -172,7 +176,7 @@ for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
         }
         for (let id = 1; tabs.length > 0; id++) {
           await tabs.at(-1).evaluate((id) => put(id), id);
-          for (const page of tabs) await page.evaluate((id) => count.until({ count: id }), id);
+          for (const page of tabs) await page.evaluate((id) => Promise.all([count.until({ count: id }), both.until([{ count: id }, { value: id }])]), id);
           // Also when another tab answers, both answers are of one version.
           const isSame = () => both.seen.every(([{ count }, { value }]) => count === (value ?? 0));
           for (const page of tabs) assert.ok(await page.evaluate(isSame));
@@ -246,6 +250,10 @@ for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
         await other.evaluate(() => put(1));
         await hidden.evaluate(() => count.until({ count: 1 }));
         await other.close();
+        // Nobody has the file after a second, but the database is still open.
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const cleaner = await newTab(null);
+        assert.equal(await cleaner.evaluate(() => fails(deleteDatabase("test"))), "inUse");
         // It can still use the database.
         await hidden.evaluate(() => put(2));
         await hidden.evaluate(() => count.until({ count: 2 }));

@@ -59,7 +59,7 @@ class Database {
 
   /** Makes all changes, or none. */
   write(...changes) {
-    return this.#connection.ask({ request: { write: { changes: toJson(changes) } } });
+    return this.#connection.ask({ request: { write: { changes: toJson(changes.map(withTypes)) } } });
   }
 
   /**
@@ -122,6 +122,17 @@ class Connection {
     if (this.#ended) {
       queueMicrotask(() => onError(this.#ended));
       return () => {};
+    }
+    if (queries.length === 0) {
+      let isStopped = false;
+      queueMicrotask(() => {
+        try {
+          if (!isStopped) onAnswers([]);
+        } catch (error) {
+          onError(error);
+        }
+      });
+      return () => (isStopped = true);
     }
     for (const [index, query] of queries.entries()) {
       const id = this.#nextId++;
@@ -188,7 +199,7 @@ const toError = ({ kind, message }) => new NmdbError(kind, message);
 
 /** The engine knows the types of properties, but not those of arguments. */
 function withTypes(query) {
-  if (!query.arguments) return query;
+  if (!query?.arguments) return query;
   const typed = (value) => (value instanceof Date ? { date: value } : value instanceof Uint8Array ? { binary: value } : value);
   return { ...query, arguments: query.arguments.map(typed) };
 }

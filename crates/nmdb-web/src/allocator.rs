@@ -39,6 +39,8 @@ impl Allocator {
 
 // SAFETY: all blocks come from `System`, and go back to it with the same layout.
 unsafe impl GlobalAlloc for Allocator {
+    /// # Safety
+    /// As for [`GlobalAlloc::alloc`].
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: same contract.
         let block = unsafe { System.alloc(layout) };
@@ -46,6 +48,8 @@ unsafe impl GlobalAlloc for Allocator {
         block
     }
 
+    /// # Safety
+    /// As for [`GlobalAlloc::alloc_zeroed`].
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // SAFETY: same contract.
         let block = unsafe { System.alloc_zeroed(layout) };
@@ -53,6 +57,8 @@ unsafe impl GlobalAlloc for Allocator {
         block
     }
 
+    /// # Safety
+    /// As for [`GlobalAlloc::realloc`].
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         // SAFETY: same contract.
         let block = unsafe { System.realloc(block, layout, size) };
@@ -60,6 +66,8 @@ unsafe impl GlobalAlloc for Allocator {
         block
     }
 
+    /// # Safety
+    /// As for [`GlobalAlloc::dealloc`].
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         // SAFETY: same contract.
         unsafe { System.dealloc(block, layout) }

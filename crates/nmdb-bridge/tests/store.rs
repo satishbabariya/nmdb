@@ -491,6 +491,28 @@ fn many_threads_use_one_store() {
     }
 }
 
+/// There is always a newer version, and an order is done all the same.
+#[cfg(not(target_os = "wasi"))]
+#[test]
+fn a_live_answer_that_always_writes_can_end() {
+    let directory = Directory::new("busy");
+    let (store, other) = (open(&directory.file()), open(&directory.file()));
+    let (sender, received) = channel();
+    let mut next = 0;
+    let deliver = move |_: core::result::Result<&Arc<Answer>, &Error>| {
+        next += 1;
+        write(&other, &[put(command::INSERT, &note(next))]).unwrap();
+        let _ = sender.send(next);
+    };
+    let id = store.watch(&query(request::COUNT, NOTE, "", &[], 0, u32::MAX), Box::new(deliver));
+    while received.recv_timeout(SOON).unwrap() < 20 {}
+    store.forget(id);
+    let end = std::time::Instant::now() + SOON;
+    while received.recv_timeout(SOON).is_ok() {
+        assert!(std::time::Instant::now() < end, "the order waits for ever");
+    }
+}
+
 #[test]
 fn a_property_gets_a_new_name() {
     let directory = Directory::new("rename");

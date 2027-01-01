@@ -96,7 +96,8 @@ fn run(mut lives: Lives, shared: &Shared, orders: &Receiver<Order>) {
         }
         match lives.turn(shared, &mut context) {
             Next::Wait => thread::park(),
-            Next::TryAgain => thread::park_timeout(Duration::from_secs(1)),
+            Next::GoOn => {}
+            Next::TryAgain(_) => thread::park_timeout(Duration::from_secs(1)),
         }
     }
 }

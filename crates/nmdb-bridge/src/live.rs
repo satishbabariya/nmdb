@@ -100,8 +100,10 @@ pub(crate) struct Lives {
 pub(crate) enum Next {
     /// The next order or the next version, which wakes the context.
     Wait,
+    /// There can be a newer version already. Orders come first, because otherwise a program that always writes can keep them waiting.
+    GoOn,
     /// Such as when there is no memory left. The next try is later, or after an order.
-    TryAgain,
+    TryAgain(#[cfg_attr(not(target_os = "wasi"), expect(dead_code, reason = "a thread tries again by itself"))] Error),
 }
 
 impl Lives {
@@ -128,21 +130,30 @@ impl Lives {
         }
     }
 
-    /// Goes to the newest version, and delivers what is new, until there is nothing more to do.
+    /// Goes to the newest version, and delivers what is new.
     pub fn turn(&mut self, shared: &Shared, context: &mut Context) -> Next {
-        loop {
-            let changed = pin!(self.database.changed()).poll(context);
-            let result = match changed {
-                Poll::Pending if self.is_late => shared.publish(&mut self.database),
-                Poll::Pending => return Next::Wait,
-                Poll::Ready(result) => result.map_err(Error::from).and_then(|()| shared.publish(&mut self.database)),
-            };
-            self.is_late = result.is_err();
-            if self.is_late {
-                return Next::TryAgain;
-            }
-            self.update(shared);
+        let changed = pin!(self.database.changed()).poll(context);
+        let result = match changed {
+            Poll::Pending if self.is_late => shared.publish(&mut self.database),
+            Poll::Pending => return Next::Wait,
+            Poll::Ready(result) => result.map_err(Error::from).and_then(|()| shared.publish(&mut self.database)),
+        };
+        self.is_late = result.is_err();
+        if let Err(error) = result {
+            return Next::TryAgain(error);
         }
+        self.update(shared);
+        Next::GoOn
+    }
+
+    /// Tells all that their answers can be old, where nothing tries again by itself.
+    #[cfg(target_os = "wasi")]
+    pub fn fail(&mut self, error: &Error) {
+        for live in self.lives.values_mut() {
+            live.answer = None;
+            (live.deliver)(Err(error));
+        }
+        self.kept = Kept::default();
     }
 
     fn update(&mut self, shared: &Shared) {
