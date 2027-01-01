@@ -1,9 +1,10 @@
 [package]
 name = "nmdb-core"
-version = "0.0.0"
+version.workspace = true
 edition = "2021"
 license = "Apache-2.0"
-publish = false
+repository.workspace = true
+rust-version.workspace = true
 description = "The engine of nmdb. Use the crate nmdb."
 
 [lib]

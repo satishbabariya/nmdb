@@ -508,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "nmdb"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "nmdb-core",
  "nmdb-macros",
@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "nmdb-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "aes",
  "cbc",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "nmdb-macros"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",

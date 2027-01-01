@@ -2,6 +2,18 @@
 resolver = "2"
 members = ["crates/nmdb-core", "crates/nmdb-macros", "crates/nmdb", "crates/nmdb-bridge", "crates/nmdb-c", "crates/nmdb-jni", "crates/nmdb-json", "crates/nmdb-server", "crates/nmdb-web", "examples/notes"]
 
+# What the crates for crates.io have in common. The others are only parts of packages for other languages, or programs.
+[workspace.package]
+version = "0.1.0"
+repository = "https://github.com/satishbabariya/nmdb"
+# The job `crates` checks it.
+rust-version = "1.89"
+
+# These three have the same version, and need exactly each other.
+[workspace.dependencies]
+nmdb-core = { path = "crates/nmdb-core", version = "=0.1.0" }
+nmdb-macros = { path = "crates/nmdb-macros", version = "=0.1.0" }
+
 [profile.release]
 # A number that wraps around without notice can make a file that looks right and is not.
 overflow-checks = true

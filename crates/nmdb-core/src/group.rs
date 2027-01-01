@@ -193,7 +193,7 @@ impl Group {
     /// Sets what is called when the schema of the file has changed. This must not be done while it is called.
     pub(crate) fn set_schema_change_handler(&self, handler: UniqueFunction) {
         // SAFETY: the old handler is not in use.
-        drop(unsafe { self.schema_change_handler.replace(handler) });
+        drop(unsafe { std::mem::replace(&mut *self.schema_change_handler.get(), handler) });
     }
 
     fn schema_change_handler(&self) -> &UniqueFunction {

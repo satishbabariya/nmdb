@@ -26,7 +26,7 @@ const { rows } = await db.read({ from: "Note", where: "title CONTAINS[c] $0", ar
 const stop = db.live({ from: "Note", sort: ["-created"] }, ({ rows }) => draw(rows));
 ```
 
-- `read`, `write` and `live` are as in the client of [`nmdb-server`](../crates/nmdb-server#requests). Its guide describes the classes, the queries
+- `read`, `write` and `live` are as in the client of [`nmdb-server`](https://github.com/satishbabariya/nmdb/tree/main/crates/nmdb-server#requests). Its guide describes the classes, the queries
   and the changes. Here, an answer has all rows if the query has no `limit`.
 - `live` calls the function at once, and again when the answer can be another one, also after a write in another tab. Give it an array to get answers
   that are of the same moment.
@@ -56,6 +56,7 @@ Then open `http://localhost:8000/example/` in two tabs.
 
 - Copy `src` and `nmdb.wasm`, next to each other, to your site. Bundlers such as Vite find both by the `new URL(…, import.meta.url)` in the code.
   `nmdb.wasm` has 3.5 MB, and about 1.1 MB when the server compresses it.
+- Keep `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES`, which `web/build.sh` makes, with the files that you copy.
 - The page needs HTTPS, or `localhost`. It needs no special headers. With a content security policy, it needs `script-src 'wasm-unsafe-eval'` and
   `worker-src 'self'`.
 - It needs a browser from 2023 or newer, such as Chrome 108, Firefox 114 or Safari 16.4. In a private window, some have no place for files:

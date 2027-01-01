@@ -235,7 +235,8 @@ impl Config {
         self
     }
 
-    /// Encrypts the file with this key.
+    /// Encrypts the file with this key, or opens one that was encrypted with it. The key must be random bytes, and not a password: make one of
+    /// a password with a function that is made for that, such as Argon2.
     pub fn encryption_key(mut self, key: [u8; 64]) -> Self {
         self.encryption_key = Some(Box::new(key));
         self

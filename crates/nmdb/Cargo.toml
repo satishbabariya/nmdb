@@ -1,12 +1,17 @@
 [package]
 name = "nmdb"
-version = "0.0.0"
+version.workspace = true
 edition = "2021"
 license = "Apache-2.0"
-publish = false
-description = "A database for objects in one file, without anything unsafe in the API. It reads and writes Realm files."
+repository.workspace = true
+rust-version.workspace = true
+keywords = ["database", "embedded", "offline", "mobile", "objects"]
+categories = ["database-implementations"]
+description = "A database for apps, in one file: structs are classes, closures are conditions, and there is nothing unsafe in the API"
 readme = "README.md"
+# The programs there are for the tests of this repository.
+exclude = ["examples", "tests"]
 
 [dependencies]
-nmdb-core = { path = "../nmdb-core" }
-nmdb-macros = { path = "../nmdb-macros" }
+nmdb-core.workspace = true
+nmdb-macros.workspace = true
