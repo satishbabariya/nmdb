@@ -7,7 +7,8 @@ use crate::time_limit;
 /// Runs `body`. The queries in it, all of them together, fail with [`ErrorKind::TimedOut`](super::ErrorKind::TimedOut) when this time is over.
 ///
 /// It is for a program that runs queries of others, such as a server: a condition can take very long, such as `LIKE` with a long pattern for
-/// a long text. Writes that have no condition go on, and so does everything in other threads. A query of
+/// a long text. Writes that have no condition go on, and so do everything in other threads and
+/// the queries of a [`Watch`](super::Watch), which run again when the database goes to a newer version. A query of
 /// [`delete_where`](super::DynamicMut::delete_where) that fails has deleted nothing.
 ///
 /// ```

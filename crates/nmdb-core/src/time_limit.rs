@@ -24,6 +24,16 @@ thread_local! {
 
 /// Runs `body`. The queries in it fail when this time is over. A limit from outside of this still holds.
 pub(crate) fn with_time_limit<R>(limit: Duration, body: impl FnOnce() -> R) -> R {
+    // A limit that is too large for the clock is none.
+    with_end(Instant::now().checked_add(limit).into_iter().chain(END.get()).min(), body)
+}
+
+/// Runs `body`, which is not for the one who set the limit, and must not fail because of it.
+pub(crate) fn without_time_limit<R>(body: impl FnOnce() -> R) -> R {
+    with_end(None, body)
+}
+
+fn with_end<R>(end: Option<Instant>, body: impl FnOnce() -> R) -> R {
     struct Restore(Option<Instant>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -32,10 +42,7 @@ pub(crate) fn with_time_limit<R>(limit: Duration, body: impl FnOnce() -> R) -> R
             LEFT.set(0);
         }
     }
-    let outer = END.get();
-    // A limit that is too large for the clock is none.
-    let end = Instant::now().checked_add(limit).into_iter().chain(outer).min();
-    let _restore = Restore(outer);
+    let _restore = Restore(END.get());
     END.set(end);
     LEFT.set(0);
     body()
@@ -103,6 +110,7 @@ mod tests {
         let error = with_time_limit(Duration::ZERO, || {
             // One from inside does not give more time.
             with_time_limit(Duration::MAX, || assert!(work().is_err()));
+            assert!(without_time_limit(work).is_ok());
             work().unwrap_err()
         });
         assert_eq!(error.code(), code::ExecutionTimeLimitExceeded);

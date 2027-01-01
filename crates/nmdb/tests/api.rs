@@ -1224,3 +1224,36 @@ fn slow_queries_end_in_time() -> Result<()> {
     assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
     Ok(())
 }
+
+/// An error in the middle of a query leaves nothing half done.
+#[test]
+fn all_goes_on_after_a_time_limit() -> Result<()> {
+    let directory = Directory::new("after-limit");
+    let mut database = people(&directory);
+    let sorted = "age > 1 SORT(name DESC)";
+    let found = database.dynamic().query("Person", sorted, &[])?;
+    let out_of_time = |body: &mut dyn FnMut() -> Result<()>| {
+        assert_eq!(nmdb::with_time_limit(Duration::ZERO, body).unwrap_err().kind(), ErrorKind::TimedOut);
+    };
+    out_of_time(&mut || found.len().map(drop));
+    out_of_time(&mut || found.get(0).map(drop));
+    assert_eq!((found.len()?, found.get(0)?.get::<&str>("name")?), (2, "Grace"));
+
+    // The queries that are watched run again in a refresh. They have no limit, because their changes would be lost.
+    let mut watch = database.dynamic().query("Person", sorted, &[])?.watch()?;
+    watch.changes();
+    let mut other = directory.config().open()?;
+    for id in 10..12 {
+        other.write(|tx| tx.dynamic_mut().create_with_key("Person", id)?.set("name", "Zoe")?.set("age", 50).map(drop))?;
+        assert!(nmdb::with_time_limit(Duration::ZERO, || database.refresh())?);
+        assert_eq!(names(&database, sorted, &[])?.len() as i64, id - 7);
+    }
+    assert!(!watch.changes().is_empty());
+    database.write(|tx| tx.dynamic_mut().create_with_key("Person", 20)?.set("age", 50).map(drop))?;
+    nmdb::with_time_limit(Duration::ZERO, || {
+        database.write(|tx| tx.dynamic_mut().create_with_key("Person", 21)?.set("age", 50).map(drop))
+    })?;
+    assert_eq!(names(&database, sorted, &[])?.len(), 6);
+    assert!(!watch.changes().is_empty());
+    Ok(())
+}
