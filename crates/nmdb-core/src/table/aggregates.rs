@@ -8,6 +8,7 @@ use crate::abi::decimal::Decimal128;
 use crate::cluster_tree::Step;
 use crate::decimal128::div_usize;
 use crate::query::state::{Best, Collect, QueryState, Total};
+use crate::time_limit::step;
 use crate::types::Mixed;
 
 const NULL_FLOAT_BITS: u32 = 0x7fc0_00aa;
@@ -44,6 +45,7 @@ impl<F: FnOnce(&mut QueryState)> Pass for F {}
 pub(crate) fn aggregate(t: &Table, state: &mut QueryState) {
     // Throws
     t.clusters.traverse(|cluster| {
+        step(cluster.len()); // Throws
         state.set_cluster(cluster); // Throws
         state.match_rows(cluster, 0..cluster.len());
         Step::Next

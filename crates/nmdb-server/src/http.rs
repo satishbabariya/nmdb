@@ -3,23 +3,27 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::Router;
+use futures_util::StreamExt;
+use nmdb_bridge::{Answer, ErrorKind, Memory, Reserved};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value as Json};
 use tokio::task::spawn_blocking;
+use tokio::time::timeout;
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
-use crate::databases::Databases;
+use crate::databases::{Databases, MAX_ANSWER};
 use crate::error::{Error, Result};
 use crate::live;
+use crate::sending;
 use crate::request::{Changes, Query};
 use crate::tokens::{Access, Tokens};
 
@@ -48,7 +52,6 @@ pub fn app(server: Arc<Server>, web: Option<PathBuf>, origins: &[String]) -> cor
         .route("/v1/databases/{database}/live", post(live))
         .route("/v1/databases/{database}/tokens", post(create_token).delete(revoke_all))
         .route("/v1/{*path}", axum::routing::any(|| async { Error::new(StatusCode::NOT_FOUND, "noSuchPath", "There is no such path") }))
-        .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(server);
     if let Some(folder) = web {
         app = app.fallback_service(ServeDir::new(folder));
@@ -86,38 +89,83 @@ impl Server {
     }
 }
 
-fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
-    serde_json::from_slice(body).map_err(|error| Error::invalid(error.to_string()))
+/// The error of a request that does not fit in the memory. The bridge says it for answers.
+fn of_request(error: nmdb_bridge::Error) -> Error {
+    match error.kind {
+        ErrorKind::TooLarge => Error::new(StatusCode::PAYLOAD_TOO_LARGE, "tooLarge", "The request is too large. Send less at a time"),
+        _ => error.into(),
+    }
 }
 
-fn answer(json: &Json) -> Response {
+/// Gets the body of a request, which the caller allowed before. A slow client does not keep the memory for long.
+async fn receive(body: Body, memory: &Arc<Memory>) -> Result<Answer> {
+    let mut received = Answer::new(memory, MAX_BODY);
+    let mut parts = body.into_data_stream();
+    let receive_all = async {
+        while let Some(part) = parts.next().await {
+            let part = part.map_err(|error| Error::invalid(format!("The request did not arrive: {error}")))?;
+            received.add(&part).map_err(of_request)?;
+        }
+        Ok::<_, Error>(())
+    };
+    let too_slow = |_| Error::new(StatusCode::REQUEST_TIMEOUT, "tooSlow", "The request did not arrive in time");
+    timeout(sending::patience(MAX_BODY), receive_all).await.map_err(too_slow)??;
+    Ok(received)
+}
+
+/// Reads JSON. What is made of it counts as used memory as long as the second value is there.
+fn parse<T: DeserializeOwned>(body: Answer, memory: &Arc<Memory>) -> Result<(T, Reserved)> {
+    /// More than what a value needs, first as JSON and then for the engine. The bytes of its text come to it.
+    const VALUE: usize = 96;
+    // Each value but the first comes after one of these. They can also be in a text, so the number can be too high.
+    let values = 1 + body.iter().filter(|byte| matches!(byte, b',' | b':' | b'[' | b'{')).count();
+    let mut used = Reserved::new(memory);
+    used.add(body.len() + values * VALUE).map_err(of_request)?;
+    Ok((serde_json::from_slice(&body).map_err(|error| Error::invalid(error.to_string()))?, used))
+}
+
+fn respond(text: Answer) -> Response {
     // The answers are private, and are old after the next write.
-    ([(CONTENT_TYPE, "application/json"), (axum::http::header::CACHE_CONTROL, "no-store")], json.to_string()).into_response()
+    ([(CONTENT_TYPE, "application/json"), (CACHE_CONTROL, "no-store")], sending::body(text)).into_response()
+}
+
+/// A small answer, or one that was counted before.
+fn json_text(json: &Json, memory: &Arc<Memory>) -> Result<Answer> {
+    let mut text = Answer::new(memory, MAX_ANSWER);
+    text.add(json.to_string().as_bytes())?;
+    Ok(text)
 }
 
 type Shared = State<Arc<Server>>;
 
-async fn read(State(server): Shared, Path(database): Path<String>, headers: HeaderMap, body: Bytes) -> Result<Response> {
+async fn read(State(server): Shared, Path(database): Path<String>, headers: HeaderMap, body: Body) -> Result<Response> {
     server.authorize(&token(&headers)?, &database, Need::Read).await?;
     let open = server.databases.get(&database).await?;
+    let body = receive(body, &open.memory).await?;
     let permit = open.reads.clone().acquire_owned().await.map_err(Error::internal)?;
     spawn_blocking(move || {
         let _permit = permit;
         let classes = &server.databases.classes;
-        let (request, shape) = parse::<Query>(&body)?.compile(classes)?;
-        Ok(answer(&shape.to_json(classes, &open.store.read(&request)?)?))
+        let (query, _used) = parse::<Query>(body, &open.memory)?;
+        let (request, shape) = query.compile(classes)?;
+        let found = open.store.read(&request)?;
+        let mut text = Answer::new(&open.memory, MAX_ANSWER);
+        shape.to_json(&mut text, classes, &found)?;
+        Ok::<_, Error>(text)
     })
     .await?
+    .map(respond)
 }
 
 /// Makes all changes, or none.
-async fn write(State(server): Shared, Path(database): Path<String>, headers: HeaderMap, body: Bytes) -> Result<Response> {
+async fn write(State(server): Shared, Path(database): Path<String>, headers: HeaderMap, body: Body) -> Result<Response> {
     server.authorize(&token(&headers)?, &database, Need::Write).await?;
     let open = server.databases.get(&database).await?;
+    let body = receive(body, &open.memory).await?;
     let permit = open.writes.clone().acquire_owned().await.map_err(Error::internal)?;
     spawn_blocking(move || {
         let _permit = permit;
-        let changes = parse::<Changes>(&body)?.changes;
+        let (Changes { changes }, _used) = parse(body, &open.memory)?;
         let mut results = Vec::with_capacity(changes.len());
         open.store.write(|writer| {
             for (index, change) in changes.iter().enumerate() {
@@ -126,15 +174,19 @@ async fn write(State(server): Shared, Path(database): Path<String>, headers: Hea
             }
             Ok::<_, Error>(())
         })?;
-        Ok(answer(&json!({ "results": results })))
+        json_text(&json!({ "results": results }), &open.memory)
     })
     .await?
+    .map(respond)
 }
 
-async fn live(State(server): Shared, Path(database): Path<String>, headers: HeaderMap, body: Bytes) -> Result<Response> {
+async fn live(State(server): Shared, Path(database): Path<String>, headers: HeaderMap, body: Body) -> Result<Response> {
     let token = token(&headers)?;
     server.authorize(&token, &database, Need::Read).await?;
-    live::live(server, database, token, parse(&body)?).await
+    let open = server.databases.get(&database).await?;
+    let body = receive(body, &open.memory).await?;
+    let (queries, _used) = parse(body, &open.memory)?;
+    live::live(server, database, token, open, queries).await
 }
 
 #[derive(Default, Deserialize)]
@@ -145,24 +197,29 @@ struct NewToken {
 }
 
 /// Makes a token for a database, and the database if there is none.
-async fn create_token(State(server): Shared, Path(database): Path<String>, headers: HeaderMap, body: Bytes) -> Result<Response> {
+async fn create_token(State(server): Shared, Path(database): Path<String>, headers: HeaderMap, body: Body) -> Result<Response> {
     server.authorize(&token(&headers)?, &database, Need::Admin).await?;
-    let NewToken { read_only } = if body.is_empty() { NewToken::default() } else { parse(&body)? };
+    let memory = &server.databases.limits.memory;
+    let body = receive(body, memory).await?;
+    let NewToken { read_only } = if body.is_empty() { NewToken::default() } else { parse(body, memory)?.0 };
     spawn_blocking(move || {
         server.databases.create(&database)?;
         let token = server.tokens.create(&Access::Database { name: database, can_write: !read_only })?;
-        Ok(answer(&json!({ "token": token })))
+        json_text(&json!({ "token": token }), &server.databases.limits.memory)
     })
     .await?
+    .map(respond)
 }
 
 async fn revoke_all(State(server): Shared, Path(database): Path<String>, headers: HeaderMap) -> Result<Response> {
     server.authorize(&token(&headers)?, &database, Need::Admin).await?;
-    spawn_blocking(move || Ok(answer(&json!({ "revoked": server.tokens.revoke_all(Some(&database))? })))).await?
+    let revoked = spawn_blocking(move || Ok::<_, Error>((server.tokens.revoke_all(Some(&database))?, server))).await?;
+    revoked.and_then(|(count, server)| json_text(&json!({ "revoked": count }), &server.databases.limits.memory)).map(respond)
 }
 
 /// Makes the token of the request itself invalid.
 async fn revoke(State(server): Shared, headers: HeaderMap) -> Result<Response> {
     let token = token(&headers)?;
-    spawn_blocking(move || Ok(answer(&json!({ "revoked": u8::from(server.tokens.revoke(&token)?) })))).await?
+    let revoked = spawn_blocking(move || Ok::<_, Error>((server.tokens.revoke(&token)?, server))).await?;
+    revoked.and_then(|(was_valid, server)| json_text(&json!({ "revoked": u8::from(was_valid) }), &server.databases.limits.memory)).map(respond)
 }

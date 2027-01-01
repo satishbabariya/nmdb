@@ -4,9 +4,10 @@
 
 use core::ffi::c_void;
 use core::ptr;
+use std::sync::Arc;
 
 use nmdb_bridge::handles::{self, guarded};
-use nmdb_bridge::{Error, Result, Writer};
+use nmdb_bridge::{Answer, Error, Result, Writer};
 
 /// Bytes that the caller owns. It gives them back to [`nmdb_free`].
 #[repr(C)]
@@ -76,7 +77,7 @@ pub extern "C" fn nmdb_close(database: u64) {
 #[no_mangle]
 pub unsafe extern "C" fn nmdb_read(database: u64, request: *const u8, len: usize, out: *mut Bytes) -> bool {
     // SAFETY: the caller guarantees it.
-    unsafe { answer(out, || handles::get(database)?.read(slice(request, len))) }
+    unsafe { answer(out, || handles::get(database)?.read(slice(request, len)).map(Answer::into_bytes)) }
 }
 
 /// # Safety
@@ -111,7 +112,7 @@ pub unsafe extern "C" fn nmdb_write(
 #[no_mangle]
 pub unsafe extern "C" fn nmdb_writer_read(writer: *const Writer<'static, 'static>, request: *const u8, len: usize, out: *mut Bytes) -> bool {
     // SAFETY: the caller guarantees it.
-    unsafe { answer(out, || (*writer).read(slice(request, len))) }
+    unsafe { answer(out, || (*writer).read(slice(request, len)).map(Answer::into_bytes)) }
 }
 
 /// # Safety
@@ -163,7 +164,7 @@ pub unsafe extern "C" fn nmdb_watch(
 ) -> u64 {
     let receiver = Receiver { deliver, release, context };
     let watch = || {
-        let deliver = Box::new(move |answer: core::result::Result<&[u8], &Error>| match answer {
+        let deliver = Box::new(move |answer: core::result::Result<&Arc<Answer>, &Error>| match answer {
             Ok(bytes) => receiver.deliver(true, bytes),
             Err(error) => receiver.deliver(false, &error.to_bytes()),
         });

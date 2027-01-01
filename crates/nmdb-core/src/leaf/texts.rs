@@ -11,6 +11,7 @@ use super::short_texts::ShortTexts;
 use super::small_blobs::SmallBlobs;
 use crate::array::{Array, NodeView};
 use crate::table::Table;
+use crate::time_limit::step_bytes;
 use crate::array::header_of;
 use crate::types::NodeRef;
 
@@ -77,12 +78,17 @@ impl Texts {
         }
     }
 
-    /// Calls `visit` with the index and the value of each element in `range` until it returns false. Returns whether it never did.
+    /// Calls `visit` with the index and the value of each element in `range` until it returns false. Returns whether it never did. This is for
+    /// queries, so it throws if their time is over.
     #[inline]
     pub(crate) fn try_each<'a>(&'a self, mut range: Range<usize>, mut visit: impl FnMut(usize, Option<&'a [u8]>) -> bool) -> bool {
         match &self.format {
             Medium(blobs) if !range.is_empty() => blobs.try_each(range, visit),
-            _ => range.all(|ndx| visit(ndx, self.get(ndx))),
+            _ => range.all(|ndx| {
+                let value = self.get(ndx);
+                step_bytes(value.map_or(0, <[u8]>::len)); // Throws
+                visit(ndx, value)
+            }),
         }
     }
 

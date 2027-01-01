@@ -2,12 +2,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use nmdb::dynamic::Value;
 use nmdb::ErrorKind;
 use nmdb_bridge::wire::{collection, command, flag, kind, request, tag, Message, Reader};
-use nmdb_bridge::{Error, Result, Store};
+use nmdb_bridge::{Answer, Error, Limits, Memory, Result, Store};
 
 const FOLDER: u16 = 0;
 const NOTE: u16 = 1;
@@ -285,7 +286,7 @@ fn queries_have_conditions_orders_and_limits() {
     assert_eq!(rows("`folder`.`name` == $0", &["Work".into()], 0, u32::MAX), [1]);
     assert_eq!(rows("`id` > $0 SORT(`id` DESC)", &[Value::Int(4)], 1, 3), [9, 8, 7]);
     assert_eq!(rows("`id` > $0", &[Value::Int(4)], 100, 3), []);
-    let number = |what, text| store.read(&query(what, NOTE, text, &[], 0, u32::MAX)).unwrap();
+    let number = |what, text| store.read(&query(what, NOTE, text, &[], 0, u32::MAX)).unwrap().into_bytes();
     assert_eq!(number(request::COUNT, ""), 10u64.to_le_bytes());
     assert_eq!(Reader::new(&number(request::SUM, "")).value().unwrap(), Value::Int(55));
     assert_eq!(Reader::new(&number(request::MAX, "")).value().unwrap(), Value::Int(10));
@@ -342,8 +343,8 @@ fn errors_change_nothing() {
 
 fn watch(store: &Store, request: &[u8]) -> (u64, Receiver<core::result::Result<Vec<u8>, Error>>) {
     let (send, received) = channel();
-    let deliver = move |answer: core::result::Result<&[u8], &Error>| {
-        let _ = send.send(answer.map(<[u8]>::to_vec).map_err(Clone::clone));
+    let deliver = move |answer: core::result::Result<&Arc<Answer>, &Error>| {
+        let _ = send.send(answer.map(|answer| answer.to_vec()).map_err(Clone::clone));
     };
     (store.watch(request, Box::new(deliver)), received)
 }
@@ -504,7 +505,7 @@ fn a_property_gets_a_new_name() {
     }
     // A new file has no old name.
     let store = Store::open(&settings(&directory.0.join("new.nmdb"), 1, &[("Folder", false, new)])).unwrap();
-    assert_eq!(store.read(&query(request::COUNT, FOLDER, "", &[], 0, 9)).unwrap(), 0u64.to_le_bytes());
+    assert_eq!(store.read(&query(request::COUNT, FOLDER, "", &[], 0, 9)).unwrap()[..], 0u64.to_le_bytes());
 }
 
 #[test]
@@ -524,7 +525,7 @@ fn an_answer_can_have_a_limit() {
     let directory = Directory::new("limit");
     let id: Field = ("id", "", tag::INT, flag::KEY, 0, "");
     let fields: &[Field] = &[id, ("name", "", tag::STRING, 0, 0, "")];
-    let store = Store::open_with_limit(&settings(&directory.file(), 0, &[("Folder", false, fields)]), 100).unwrap();
+    let store = Store::open_with_limits(&settings(&directory.file(), 0, &[("Folder", false, fields)]), Limits { max_answer: 100, ..Limits::default() }).unwrap();
     write(&store, &[put_folder(1, &"a".repeat(50)), put_folder(2, &"b".repeat(50))]).unwrap();
     assert!(store.read(&query(request::ROWS, FOLDER, "", &[], 0, 1)).is_ok());
     assert_eq!(store.read(&query(request::ROWS, FOLDER, "", &[], 0, 2)).unwrap_err().kind, ErrorKind::TooLarge);
@@ -546,4 +547,107 @@ fn an_answer_can_have_a_limit() {
     assert_eq!(first.recv_timeout(SOON).unwrap().unwrap_err().kind, ErrorKind::TooLarge);
     write(&store, &[put_folder(1, &"a".repeat(50))]).unwrap();
     assert_eq!(first.recv_timeout(SOON).unwrap().unwrap(), answer);
+}
+
+/// A condition that takes many seconds for the text of the folder 1.
+fn slow(what: u8) -> Vec<u8> {
+    query(what, FOLDER, "name LIKE $0", &[Value::String(&format!("*{}b", "a".repeat(200_000)))], 0, 9)
+}
+
+#[test]
+fn a_store_can_have_a_time_limit() {
+    let directory = Directory::new("time");
+    let id: Field = ("id", "", tag::INT, flag::KEY, 0, "");
+    let fields: &[Field] = &[id, ("name", "", tag::STRING, 0, 0, "")];
+    // A slow computer needs less than this for the others.
+    let limits = Limits { max_time: Some(Duration::from_secs(1)), ..Limits::default() };
+    let store = Store::open_with_limits(&settings(&directory.file(), 0, &[("Folder", false, fields)]), limits).unwrap();
+    write(&store, &[put_folder(1, &"a".repeat(8 << 20)), put_folder(2, "b")]).unwrap();
+    let count = query(request::COUNT, FOLDER, "", &[], 0, 9);
+    let is_count = |answer: &[u8], count: u64| assert_eq!(answer, count.to_le_bytes());
+
+    let start = Instant::now();
+    assert_eq!(store.read(&slow(request::COUNT)).unwrap_err().kind, ErrorKind::TimedOut);
+    // Nothing of a write is saved, also if the program goes on after the error.
+    let result = store.write(|tx| {
+        tx.apply(&key_message(command::DELETE, FOLDER, 2))?;
+        let mut delete = slow(request::COUNT);
+        delete[0] = command::DELETE_WHERE;
+        assert_eq!(tx.apply(&delete).unwrap_err().kind, ErrorKind::TimedOut);
+        Ok::<_, Error>(())
+    });
+    assert_eq!(result.unwrap_err().kind, ErrorKind::TimedOut);
+    // Each change is fast here, but there are too many.
+    let mut changes = 0;
+    let result = store.write(|tx| loop {
+        tx.apply(&put_folder(3, "c"))?;
+        changes += 1;
+    });
+    assert_eq!(result.map_err(|error: Error| error.kind), Err(ErrorKind::TimedOut));
+    assert!(changes > 10);
+
+    let (_, live) = watch(&store, &slow(request::ROWS));
+    let (_, second) = watch(&store, &count);
+    assert_eq!(live.recv_timeout(SOON).unwrap().unwrap_err().kind, ErrorKind::TimedOut);
+    is_count(&second.recv_timeout(SOON).unwrap().unwrap(), 2);
+    assert!(start.elapsed() < Duration::from_secs(12), "{:?}", start.elapsed());
+
+    // The others go on, and the slow one is gone.
+    write(&store, &[put_folder(4, "d")]).unwrap();
+    is_count(&second.recv_timeout(SOON).unwrap().unwrap(), 3);
+    write(&store, &[put_folder(4, "e")]).unwrap();
+    write(&store, &[put_folder(5, "e")]).unwrap();
+    // The answer that is the same was not sent.
+    is_count(&second.recv_timeout(SOON).unwrap().unwrap(), 4);
+    assert!(live.try_recv().is_err());
+    is_count(&store.read(&count).unwrap(), 4);
+}
+
+#[test]
+fn all_answers_count_as_memory() {
+    let directory = Directory::new("memory");
+    let id: Field = ("id", "", tag::INT, flag::KEY, 0, "");
+    let fields: &[Field] = &[id, ("name", "", tag::STRING, 0, 0, ""), ("numbers", "", tag::INT, 0, collection::LIST, "")];
+    let memory = Memory::new(130_000);
+    let limits = Limits { memory: memory.clone(), ..Limits::default() };
+    let store = Store::open_with_limits(&settings(&directory.file(), 0, &[("Folder", false, fields)]), limits).unwrap();
+    let put = |id: i64, len: usize, numbers: u32| {
+        let mut message = Message(put_folder(id, &"a".repeat(len)));
+        message.u8(tag::LIST);
+        message.u32(numbers);
+        (0..numbers).for_each(|_| message.value(Value::Int(1)).unwrap());
+        write(&store, &[message.0]).unwrap();
+    };
+    put(1, 30_000, 0);
+    let find = key_message(request::FIND, FOLDER, 1);
+    let first = store.read(&find).unwrap();
+    assert!((first.len()..40_000).contains(&memory.used()), "{}", memory.used());
+
+    // A watch keeps its answer, also if somebody else still needs the one before.
+    let (send, received) = channel();
+    let deliver = move |answer: core::result::Result<&Arc<Answer>, &Error>| send.send(answer.cloned().map_err(Clone::clone)).unwrap();
+    let id = store.watch(&find, Box::new(deliver));
+    let second = received.recv_timeout(SOON).unwrap().unwrap();
+    put(1, 30_001, 0);
+    let third = received.recv_timeout(SOON).unwrap().unwrap();
+    assert!((90_000..=100_000).contains(&memory.used()), "{}", memory.used());
+    // Now there is no room for another one, until one of them is gone.
+    assert_eq!(store.read(&find).unwrap_err().kind, ErrorKind::OutOfMemory);
+    assert!(store.read(&query(request::COUNT, FOLDER, "", &[], 0, 9)).is_ok());
+    drop(second);
+    assert!(store.read(&find).is_ok());
+    store.forget(id);
+    drop((first, third));
+    let start = Instant::now();
+    while memory.used() > 0 && start.elapsed() < SOON {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(memory.used(), 0);
+
+    // It would never fit. The bytes of the second one would, but not what it needs before.
+    put(1, 130_000, 0);
+    assert_eq!(store.read(&find).unwrap_err().kind, ErrorKind::TooLarge);
+    put(1, 0, 5_000);
+    assert_eq!(store.read(&find).unwrap_err().kind, ErrorKind::TooLarge);
+    assert_eq!(memory.used(), 0);
 }

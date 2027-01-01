@@ -193,12 +193,10 @@ pub unsafe fn db_finish_begin_write(this: &Db) {
 /// This thread must have the write lock.
 fn finish_dead_commit(this: &Db) {
     let info = this.info();
-    let is_newer;
     {
         let _lock = info.control_mutex().lock(); // Throws
         let (version, _) = this.version_manager().latest_snapshot(); // Throws
-        is_newer = version != info.latest_version_number.get();
-        if is_newer {
+        if version != info.latest_version_number.get() {
             // The next commit counts the versions again.
             info.number_of_versions.fetch_add(1, Ordering::SeqCst);
             info.latest_version_number.set(version);
@@ -207,9 +205,8 @@ fn finish_dead_commit(this: &Db) {
         // As at the end of a commit
         info.shared_locks.notify_of_commit();
     }
-    if is_newer {
-        this.notify_listeners(); // Throws
-    }
+    // Also if the number was there already: the process can have ended before it told the others.
+    this.notify_listeners(); // Throws
 }
 
 /// `void DB::do_end_write() noexcept`

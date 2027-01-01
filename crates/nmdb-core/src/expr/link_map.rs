@@ -17,6 +17,7 @@ use crate::obj_list::ObjList;
 use crate::table::columns::{get_opposite_column, get_opposite_table};
 use crate::table::Table;
 use crate::throw::{throw, Class};
+use crate::time_limit::step;
 use crate::types::{Mixed, TableRef};
 
 /// How many links to follow from one object, if the path has more than one. Each step can multiply them, so that a short query from the network
@@ -237,6 +238,7 @@ impl LinkMap {
         if key < 0 {
             return true;
         }
+        step(1); // Throws
         if self.keys.len() > 1 {
             self.visits.set(self.visits.get() + 1);
             check_visits(self.visits.get());
@@ -358,6 +360,7 @@ impl LinkMap {
             let link_table = get_opposite_table(origin, origin_col);
             let link_col = get_opposite_column(origin, origin_col);
             for k in keys {
+                step(1); // Throws
                 check_visits(ret.len());
                 let obj = table(&link_table).clusters.get(k); // Throws
                 if is_collection(link_col) {
@@ -370,6 +373,7 @@ impl LinkMap {
         } else {
             let target = table(&self.tables[column + 1]);
             for k in keys {
+                step(1); // Throws
                 check_visits(ret.len());
                 let obj: Obj = target.clusters.get(k); // Throws
                 let count = obj.backlink_count_from(origin, origin_col);

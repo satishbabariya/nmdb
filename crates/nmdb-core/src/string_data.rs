@@ -15,9 +15,19 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::time_limit::{is_long_search, step};
+
 /// `matchlike<has_alternate_pattern>` from the anonymous namespace: `*` matches any
 /// bytes and `?` one character. `alternate` is the pattern in the other case.
 pub(crate) fn like(text: &[u8], pattern: &[u8], alternate: Option<&[u8]>) -> bool {
+    if is_long_search(text, pattern.len()) {
+        find_like::<true>(text, pattern, alternate) // Throws
+    } else {
+        find_like::<false>(text, pattern, alternate)
+    }
+}
+
+fn find_like<const IS_LONG: bool>(text: &[u8], pattern: &[u8], alternate: Option<&[u8]>) -> bool {
     // Where to go on after a mismatch: the text and the pattern after the last `*`. C++ also goes back to the ones before it. They can only give
     // the last one less text, so they never help, and with many of them the search would not end.
     let mut last_star = None;
@@ -51,6 +61,9 @@ pub(crate) fn like(text: &[u8], pattern: &[u8], alternate: Option<&[u8]>) -> boo
 
         // No match: let the last `*` take one more byte.
         let Some((after_text, after_pattern)) = &mut last_star else { return false };
+        if IS_LONG {
+            step(1 + (p1 - *after_text) / 256); // Throws
+        }
         if p1 == text.len() {
             return false;
         }

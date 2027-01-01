@@ -582,3 +582,97 @@ fn javascript() {
     assert_eq!(lines.next().unwrap().unwrap(), "all is well");
     assert!(child.wait().unwrap().success());
 }
+
+/// A query that takes too long ends, and nobody else notices.
+#[test]
+fn slow_queries_end() {
+    let folder = Folder::new("slow");
+    let ada_token = folder.run("token", &["ada"]);
+    let server = folder.serve_with(&["--query-seconds", "1"]);
+    let ada = server.client("ada", &ada_token);
+    ada.write(json!([{ "put": "Note", "value": note(1, &"a".repeat(8 << 20)) }, { "put": "Note", "value": note(2, "b") }]));
+    let argument = format!("*{}b", "a".repeat(200_000));
+    let slow = json!({ "from": "Note", "where": "title LIKE $0", "arguments": [argument] });
+    let timed_out = (400, "timedOut".to_string());
+
+    let mut events = ada.live(json!([{ "from": "Note", "count": true }]));
+    assert_eq!(events.next().unwrap()["answer"]["count"], 2);
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| assert_eq!(ada.fails("read", slow.clone()), timed_out));
+        }
+    });
+    assert_eq!(ada.fails("live", json!({ "queries": [slow] })), timed_out);
+    let changes = json!([{ "put": "Note", "value": note(3, "") }, { "deleteWhere": "Note", "where": "title LIKE $0", "arguments": [argument] }]);
+    assert_eq!(ada.fails("write", json!({ "changes": changes })), timed_out);
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+
+    ada.write(json!([{ "put": "Note", "value": note(4, "") }]));
+    assert_eq!(events.next().unwrap()["answer"]["count"], 3);
+    assert_eq!(ada.count("id == 3"), 0);
+}
+
+/// Clients that ask for much and do not read it use only a part of the memory. When they are gone, all is as before.
+#[test]
+fn clients_that_do_not_read() {
+    let folder = Folder::new("unread");
+    let token = folder.run("token", &["ada"]);
+    let server = folder.serve_with(&["--memory", "100"]);
+    let ada = server.client("ada", &token);
+    let changes = (0..4).map(|id| json!({ "put": "Note", "value": note(id, &"a".repeat(4 << 20)) }));
+    ada.write(changes.collect());
+    let all = json!({ "from": "Note" });
+    assert_eq!(ada.rows(all.clone()).as_array().unwrap().len(), 4);
+
+    let request = |what: &str, body: String| {
+        let mut stream = TcpStream::connect(server.url.strip_prefix("http://").unwrap()).unwrap();
+        let start = format!("POST /v1/databases/ada/{what} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nContent-Length: {}", body.len());
+        write!(stream, "{start}\r\n\r\n{body}").unwrap();
+        // The answer has begun, so it is in the memory.
+        let mut first = [0; 12];
+        stream.read_exact(&mut first).unwrap();
+        (stream, String::from_utf8_lossy(&first).to_string())
+    };
+    // Each answer has 16 MB, and needs twice as much for a moment.
+    let mut streams = Vec::new();
+    let mut was_busy = false;
+    for index in 0..8 {
+        let (stream, status) = match index {
+            0 => request("live", json!({ "queries": [all] }).to_string()),
+            _ => request("read", all.to_string()),
+        };
+        assert!(matches!(&*status, "HTTP/1.1 200" | "HTTP/1.1 503"), "{status}");
+        was_busy |= status.ends_with("503");
+        streams.push(stream);
+    }
+    assert!(was_busy);
+    assert_eq!(ada.fails("read", all.clone()), (503, "busy".into()));
+    // What is small still works.
+    assert_eq!(ada.count("TRUEPREDICATE"), 4);
+    ada.write(json!([{ "delete": "Note", "key": 9 }]));
+
+    drop(streams);
+    let start = Instant::now();
+    while ada.try_send("read", &all.to_string()).unwrap().0 != 200 {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The body of a request has a limit too, and nobody without a token can use memory with one.
+#[test]
+fn large_requests() {
+    let (_folder, server, ada) = start("large");
+    // It is not large, but what the server makes of it is.
+    let body = format!(r#"{{"changes": [{{"put": "Note", "value": {{"id": 1, "title": "", "numbers": [1{}]}}}}]}}"#, ",1".repeat(5 << 20));
+    let (status, answer) = ada.try_send("write", &body).unwrap();
+    assert_eq!((status, answer["error"]["kind"].as_str()), (413, Some("tooLarge")));
+
+    let mut stream = TcpStream::connect(server.url.strip_prefix("http://").unwrap()).unwrap();
+    write!(stream, "POST /v1/databases/ada/write HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer nmdb_x\r\nContent-Length: 20000000\r\n\r\n").unwrap();
+    // The answer comes before the body.
+    let mut first = [0; 12];
+    stream.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"HTTP/1.1 401");
+}

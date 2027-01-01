@@ -8,6 +8,7 @@ use crate::abi::decimal::Decimal128;
 use crate::cluster::Cluster;
 use crate::leaf::{self, Leaf};
 use crate::object_id::ObjectId;
+use crate::time_limit::step_bytes;
 use crate::types::{Mixed, NodeRef, Timestamp};
 use crate::uuid::Uuid;
 
@@ -25,6 +26,12 @@ pub(super) trait Column {
     fn try_each<'a>(leaf: &'a Self::Leaf, mut rows: Range<usize>, mut visit: impl FnMut(usize, Self::Value<'a>) -> bool) -> bool {
         rows.all(|row| visit(row, Self::read(leaf, row)))
     }
+}
+
+/// A long value is more work than one row of many.
+fn counted(value: Option<&[u8]>) -> Option<&[u8]> {
+    step_bytes(value.map_or(0, <[u8]>::len)); // Throws
+    value
 }
 
 macro_rules! columns {
@@ -55,8 +62,14 @@ columns! {
     Decimals: decimals, leaf::Decimals => Decimal128, |leaf, ndx| leaf.get(ndx);
     ObjectIds: object_ids, leaf::Fixed<12> => Option<ObjectId>, |leaf, ndx| leaf.get(ndx).map(ObjectId);
     Uuids: uuids, leaf::Fixed<16> => Option<Uuid>, |leaf, ndx| leaf.get(ndx).map(Uuid);
-    Binaries: binaries, leaf::Binaries => Option<&'a [u8]>, |leaf, ndx| leaf.get(ndx);
-    AnyValues: mixed, leaf::MixedValues => Mixed<'a>, |leaf, ndx| leaf.get(ndx);
+    Binaries: binaries, leaf::Binaries => Option<&'a [u8]>, |leaf, ndx| counted(leaf.get(ndx));
+    AnyValues: mixed, leaf::MixedValues => Mixed<'a>, |leaf, ndx| {
+        let value = leaf.get(ndx);
+        if let Mixed::String(bytes) | Mixed::Binary(bytes) = value {
+            counted(Some(bytes)); // Throws
+        }
+        value
+    };
     /// The refs of the collections of a column, which are 0 for the empty ones.
     Refs: array, Array => Option<NodeRef>, |leaf, ndx| leaf.node_at(ndx);
 }
