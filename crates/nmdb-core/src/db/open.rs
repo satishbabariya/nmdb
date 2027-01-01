@@ -217,19 +217,18 @@ impl Opening<'_> {
         }
     }
 
-    /// Opens the lock file and joins the session of the other processes, or starts one.
+    /// Joins the session of the other processes, or starts one.
     ///
     /// # Safety
     /// As for [`db_open`].
-    #[cfg(target_os = "wasi")]
     unsafe fn try_open(&mut self) -> Result<Attempt, Error> {
-        // The list of versions is for other processes, and there are none. So there is no lock file.
-        let (history_type, schema_version) = (self.history_type as i8, self.history_schema_version as u16);
-        let session = Session::in_process(self.options.durability, history_type, schema_version, true); // Throws
+        let Some(session) = self.open_lock_file()? else { return Ok(Attempt::Retry) };
+        let _lock = session.control_mutex().lock(); // Throws
         let versions = VersionManager::new(&session)?;
         // SAFETY: same contract.
         let attempt = unsafe { self.attach(&session, &versions) }?;
         if let Attempt::Done = attempt {
+            #[cfg(target_os = "wasi")]
             if !session.claim(self.db.alloc.file())? {
                 // SAFETY: nothing uses the file yet.
                 unsafe { self.db.alloc.detach() };
@@ -242,12 +241,16 @@ impl Opening<'_> {
         Ok(attempt)
     }
 
-    /// Opens the lock file and joins the session of the other processes, or starts one.
-    ///
-    /// # Safety
-    /// As for [`db_open`].
+    /// The list of versions is for other processes, and there are none. So there is no lock file.
+    #[cfg(target_os = "wasi")]
+    fn open_lock_file(&mut self) -> Result<Option<Arc<Session>>, Error> {
+        let (history_type, schema_version) = (self.history_type as i8, self.history_schema_version as u16);
+        Ok(Some(Session::in_process(self.options.durability, history_type, schema_version, true))) // Throws
+    }
+
+    /// `None` if it is not complete yet, or was deleted.
     #[cfg(not(target_os = "wasi"))]
-    unsafe fn try_open(&mut self) -> Result<Attempt, Error> {
+    fn open_lock_file(&mut self) -> Result<Option<Arc<Session>>, Error> {
         let mut file = File::new();
         file.open(self.lockfile_path, Access::ReadWrite, Create::Auto)?;
         let map_info = |size| -> Result<MapBase, Error> {
@@ -280,14 +283,14 @@ impl Opening<'_> {
         try_make_dir(self.coordination_dir)?;
 
         let size = match usize::try_from(get_size(&file)?) {
-            Ok(0) | Err(_) => return Ok(Attempt::Retry),
+            Ok(0) | Err(_) => return Ok(None),
             Ok(size) => size.min(size_of::<SharedInfo>()),
         };
         let map = map_info(size)?;
         // SAFETY: the map has at least one page, and other processes change only what are cells here.
         let info = unsafe { &*map.addr().cast::<SharedInfo>() };
         if info.init_complete.load(Ordering::SeqCst) == 0 || !self.lock_file_fits(info, size)? {
-            return Ok(Attempt::Retry);
+            return Ok(None);
         }
         // SAFETY: the file has the shared lock, and its memory a whole object that is complete.
         let session = unsafe { Session::of_file(file, map, self.coordination_dir) }?;
@@ -298,16 +301,7 @@ impl Opening<'_> {
                 &[],
             ));
         }
-
-        let _lock = session.control_mutex().lock(); // Throws
-        let versions = VersionManager::new(&session)?;
-        // SAFETY: same contract.
-        let attempt = unsafe { self.attach(&session, &versions) }?;
-        if let Attempt::Done = attempt {
-            self.db.version_manager.set(Some(versions));
-            self.db.session.set(Some(session.clone()));
-        }
-        Ok(attempt)
+        Ok(Some(session))
     }
 
     /// Checks that this program can use the lock file, of which `size` bytes are in memory. If not, it may be
