@@ -1,12 +1,10 @@
 //! The operators of texts and binaries.
 
 use super::Op;
-use crate::time_limit::step_bytes;
 use crate::unicode::{contains_by, skip_table, Folded, SkipTable};
 
 /// A comparison with an operator, where null comes before all others.
 pub(super) fn compare(op: Op, a: Option<&[u8]>, b: Option<&[u8]>) -> bool {
-    step_bytes(a.unwrap_or_default().len().min(b.unwrap_or_default().len())); // Throws
     match op {
         Op::Equal => a == b,
         Op::NotEqual => a != b,
@@ -70,7 +68,6 @@ impl Pattern {
 
     /// Whether the operator is true for a value of a column. It must not be one that compares the order.
     pub(super) fn matches(&self, value: Option<&[u8]>) -> bool {
-        step_bytes(value.map_or(0, <[u8]>::len)); // Throws
         match self.op {
             Op::Equal => return value == self.text(),
             Op::NotEqual => return value != self.text(),

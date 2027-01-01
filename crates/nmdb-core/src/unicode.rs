@@ -9,7 +9,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::string_data::like;
-use crate::time_limit::step_bytes;
+use crate::time_limit::{is_long_search, step};
 
 static LENGTHS: [u8; 256] = [
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
@@ -155,7 +155,7 @@ impl Folded {
     pub(crate) fn is_in_by(&self, text: &[u8], table: &SkipTable) -> bool {
         let Some(last) = self.len().checked_sub(1) else { return !text.is_empty() };
         let ends = [self.upper[last], self.lower[last]];
-        find_by(text, self.len(), table, |c| ends.contains(&c), |part| self.equals(part))
+        find_by(text, self.len(), table, |c| ends.contains(&c), |part| self.equals(part)) // Throws
     }
 
     /// Whether `text` matches this as a pattern.
@@ -173,10 +173,26 @@ fn find_by(
     ends_with: impl Fn(u8) -> bool,
     is_match: impl Fn(&[u8]) -> bool,
 ) -> bool {
+    if is_long_search(text, len) {
+        find_and_count::<true>(text, len, table, ends_with, is_match) // Throws
+    } else {
+        find_and_count::<false>(text, len, table, ends_with, is_match)
+    }
+}
+
+fn find_and_count<const IS_LONG: bool>(
+    text: &[u8],
+    len: usize,
+    table: &SkipTable,
+    ends_with: impl Fn(u8) -> bool,
+    is_match: impl Fn(&[u8]) -> bool,
+) -> bool {
     let Some(mut last) = len.checked_sub(1) else { return true };
     while let Some(&c) = text.get(last) {
         if ends_with(c) {
-            step_bytes(len); // Throws
+            if IS_LONG {
+                step(1 + len / 256); // Throws
+            }
             if is_match(&text[last - (len - 1)..=last]) {
                 return true;
             }

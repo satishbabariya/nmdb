@@ -16,63 +16,68 @@ const STEPS: usize = 1 << 12;
 /// How many bytes of a text or binary count as a step.
 const BYTES: usize = 256;
 
-#[derive(Clone, Copy)]
-struct Limit {
-    end: Option<Instant>,
-    /// The steps until the next look at the clock
-    left: usize,
-}
-
 thread_local! {
-    static LIMIT: Cell<Limit> = const { Cell::new(Limit { end: None, left: usize::MAX }) };
+    static END: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The steps until the next look at the clock. It is not together with the end, because each step changes it.
+    static LEFT: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
 /// Runs `body`. The queries in it fail when this time is over. A limit from outside of this still holds.
 pub(crate) fn with_time_limit<R>(limit: Duration, body: impl FnOnce() -> R) -> R {
-    struct Restore(Limit);
+    struct Restore(Option<Instant>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            LIMIT.set(self.0);
+            END.set(self.0);
+            // The next step finds out how many there are.
+            LEFT.set(0);
         }
     }
-    let outer = LIMIT.get();
+    let outer = END.get();
     // A limit that is too large for the clock is none.
-    let end = Instant::now().checked_add(limit).into_iter().chain(outer.end).min();
+    let end = Instant::now().checked_add(limit).into_iter().chain(outer).min();
     let _restore = Restore(outer);
-    LIMIT.set(Limit { end, left: 0 });
+    END.set(end);
+    LEFT.set(0);
     body()
 }
 
 /// Whether the time of this thread is over.
 pub(crate) fn is_over() -> bool {
-    LIMIT.get().end.is_some_and(|end| Instant::now() >= end)
+    END.get().is_some_and(|end| Instant::now() >= end)
 }
 
 /// A query did this much work. Throws if its time is over.
 #[inline]
 pub(crate) fn step(work: usize) {
-    let limit = LIMIT.get();
-    match limit.left.checked_sub(work) {
-        Some(left) => LIMIT.set(Limit { left, ..limit }),
-        None => look(limit), // Throws
+    match LEFT.get().checked_sub(work) {
+        Some(left) => LEFT.set(left),
+        None => look(), // Throws
     }
 }
 
 #[cold]
-fn look(limit: Limit) {
+fn look() {
     if is_over() {
         Error::new(Class::RuntimeError, code::ExecutionTimeLimitExceeded, b"The query takes too long").throw();
     }
-    LIMIT.set(Limit { left: if limit.end.is_some() { STEPS } else { usize::MAX }, ..limit });
+    LEFT.set(if END.get().is_some() { STEPS } else { usize::MAX });
 }
 
-/// A query looks at a text or binary of this length.
+/// A query looks at a text or binary of this length. A short one does not count: it is one of many in something that does.
 #[inline]
 pub(crate) fn step_bytes(len: usize) {
-    step(1 + len / BYTES); // Throws
+    if len >= BYTES {
+        step(len / BYTES); // Throws
+    }
 }
 
-/// A query compares two values.
+/// Whether a search for something of `len` bytes in a text can take long, so that it has to count its steps. For most texts it is faster not to.
+#[inline]
+pub(crate) fn is_long_search(text: &[u8], len: usize) -> bool {
+    text.len().saturating_mul(len) >= STEPS * BYTES
+}
+
+/// A query compares two values, which can be many times as many as there are in the database.
 #[cfg(not(test))]
 #[inline]
 pub(crate) fn step_values(a: &Mixed, b: &Mixed) {
@@ -80,7 +85,7 @@ pub(crate) fn step_values(a: &Mixed, b: &Mixed) {
         Mixed::String(bytes) | Mixed::Binary(bytes) => bytes.len(),
         _ => 0,
     };
-    step_bytes(len(a).min(len(b))); // Throws
+    step(1 + len(a).min(len(b)) / BYTES); // Throws
 }
 
 #[cfg(test)]

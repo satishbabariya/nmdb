@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::query::nodes::Op;
-use crate::time_limit::step_values;
+use crate::time_limit::{step_bytes, step_values};
 
 impl Op {
     /// The string conditions, which have their arguments the other way around.
@@ -34,6 +34,13 @@ fn compare_values(
     if !left.from_list && !right.from_list {
         // Compare values one-by-one (one value is one row; no link lists)
         let min = left.len().min(right.len());
+        let test = |a: &Mixed, b: &Mixed| {
+            // The rows count, so only a long text is more work.
+            if let (Mixed::String(a), Mixed::String(b)) | (Mixed::Binary(a), Mixed::Binary(b)) = (a, b) {
+                step_bytes(a.len().min(b.len())); // Throws
+            }
+            cond.test(a, b)
+        };
         return (0..min).find(|&m| test(&left.get(m), &right.get(m))).unwrap_or(NPOS);
     }
     if left.from_list && right.from_list && left_cmp_type.is_none() && right_cmp_type.is_none() {

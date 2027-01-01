@@ -43,7 +43,10 @@ impl Values {
 
     /// `init(from_link_list, nb_values)`. Values that are kept from before stay; new ones are null.
     pub(crate) fn init(&mut self, from_list: bool, size: usize) {
-        step(size); // Throws
+        // Without a list, there are only the values of some rows, which count themselves.
+        if from_list {
+            step(size); // Throws
+        }
         self.from_list = from_list;
         self.sorted = false;
         self.values.resize(size, Mixed::NULL);
