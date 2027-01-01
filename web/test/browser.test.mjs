@@ -1,7 +1,10 @@
 // Runs the package in real browsers: `npm test`, or `BROWSERS=chromium,firefox,webkit npm test`.
 
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { serve } from "./serve.mjs";
 
@@ -27,16 +30,31 @@ for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
     let server, browser;
     before(async () => {
       server = await serve();
-      browser = await playwright[name].launch();
+      if (name !== "webkit") browser = await playwright[name].launch();
     });
     after(async () => {
-      await browser.close();
+      await browser?.close();
       server.close();
     });
 
+    /** A new user. The ordinary contexts are private windows, and those of WebKit have no place for files, so there it gets a folder. */
+    async function newUser() {
+      if (browser) {
+        const context = await browser.newContext();
+        return { context, leave: () => context.close() };
+      }
+      const folder = await mkdtemp(join(tmpdir(), "nmdb-"));
+      const context = await playwright[name].launchPersistentContext(folder);
+      const leave = async () => {
+        await context.close();
+        await rm(folder, { recursive: true, force: true });
+      };
+      return { context, leave };
+    }
+
     /** Runs `body` with a function that opens tabs of a new user, in which `db` is the open database. */
     async function withTabs(body) {
-      const context = await browser.newContext();
+      const { context, leave } = await newUser();
       const errors = [];
       const newTab = async (schema = SCHEMA, options = {}) => {
         const page = await context.newPage();
@@ -75,7 +93,7 @@ for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
         await body(newTab, context);
         assert.deepEqual(errors, []);
       } finally {
-        await context.close();
+        await leave();
       }
     }
 
