@@ -20,11 +20,12 @@ use tokio::time::timeout;
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
-use crate::databases::{Databases, MAX_ANSWER};
+use nmdb_json::{Changes, Query};
+
+use crate::databases::{Databases, MAX_ANSWER, ROWS};
 use crate::error::{Error, Result};
 use crate::live;
 use crate::sending;
-use crate::request::{Changes, Query};
 use crate::tokens::{Access, Tokens};
 
 const MAX_BODY: usize = 24 << 20;
@@ -147,7 +148,7 @@ async fn read(State(server): Shared, Path(database): Path<String>, headers: Head
         let _permit = permit;
         let classes = &server.databases.classes;
         let (query, _used) = parse::<Query>(body, &open.memory)?;
-        let (request, shape) = query.compile(classes)?;
+        let (request, shape) = query.compile(classes, ROWS)?;
         let found = open.store.read(&request)?;
         let mut text = Answer::new(&open.memory, MAX_ANSWER);
         shape.to_json(&mut text, classes, &found)?;

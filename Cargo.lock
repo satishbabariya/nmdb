@@ -550,6 +550,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nmdb-json"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "nmdb",
+ "nmdb-bridge",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nmdb-macros"
 version = "0.0.0"
 dependencies = [
@@ -564,11 +576,11 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "base64",
- "chrono",
  "futures-util",
  "getrandom",
  "nmdb",
  "nmdb-bridge",
+ "nmdb-json",
  "serde",
  "serde_json",
  "sha2",

@@ -10,7 +10,7 @@ use nmdb_bridge::{Limits, Memory, Store};
 use tokio::sync::{OnceCell, Semaphore};
 use tokio::task::spawn_blocking;
 
-use crate::classes::Classes;
+use nmdb_json::Classes;
 use crate::error::{Error, Result};
 
 /// How often to look for databases that nobody uses, and how long nobody used one that is closed then.
@@ -23,6 +23,7 @@ const READS: usize = 4;
 const STREAMS: usize = 100;
 /// What the requests and answers of one database can use of the memory, so that one user cannot use all.
 const MEMORY: usize = 256 << 20;
+pub const ROWS: nmdb_json::Limits = nmdb_json::Limits { default: 1000, max: 10_000 };
 
 pub struct Open {
     pub store: Store,
@@ -125,6 +126,13 @@ impl Databases {
 /// To close a file can take time.
 fn close(entries: impl Send + 'static) {
     spawn_blocking(move || drop(entries));
+}
+
+/// The classes in `classes.json`.
+pub fn load_classes(folder: &Path) -> Result<Classes> {
+    let path = folder.join("classes.json");
+    let text = std::fs::read_to_string(&path).map_err(|error| Error::invalid(format!("{}: {error}", path.display())))?;
+    Ok(Classes::parse(&text).map_err(|error| error.at(path.display()))?)
 }
 
 fn open(path: &Path, classes: &Classes, limits: Limits) -> Result<Store> {

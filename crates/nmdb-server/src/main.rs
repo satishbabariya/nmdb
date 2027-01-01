@@ -2,15 +2,12 @@
 
 #![forbid(unsafe_code)]
 
-mod classes;
 mod databases;
 mod error;
 mod http;
 mod live;
-mod request;
 mod sending;
 mod tokens;
-mod values;
 
 use std::io::Write;
 use std::net::SocketAddr;
@@ -19,8 +16,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use classes::Classes;
-use databases::Databases;
+use databases::{load_classes, Databases};
 use http::Server;
 use nmdb_bridge::{Limits, Memory};
 use tokens::{Access, Tokens};
@@ -83,7 +79,7 @@ fn run(arguments: Vec<String>) -> Result<(), Failure> {
             Ok(())
         }
         (["token", folder, database], false) => {
-            Databases::new(folder.into(), Classes::load(folder.as_ref())?, Limits::default())?.create(database)?;
+            Databases::new(folder.into(), load_classes(folder.as_ref())?, Limits::default())?.create(database)?;
             let access = Access::Database { name: database.to_string(), can_write: !is_read_only };
             println!("{}", Tokens::open(folder.as_ref())?.create(&access)?);
             Ok(())
@@ -100,7 +96,7 @@ fn revoke(folder: &str, database: Option<&str>) -> Result<(), Failure> {
 }
 
 fn serve(folder: PathBuf, address: SocketAddr, web: Option<PathBuf>, origins: &[String], limits: Limits) -> Result<(), Failure> {
-    let classes = Classes::load(&folder)?;
+    let classes = load_classes(&folder)?;
     let server = Arc::new(Server { tokens: Tokens::open(&folder)?, databases: Databases::new(folder, classes, limits)? });
     let app = http::app(server.clone(), web, origins)?;
     let runtime = tokio::runtime::Runtime::new()?;

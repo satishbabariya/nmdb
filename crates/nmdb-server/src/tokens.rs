@@ -8,7 +8,7 @@ use nmdb::{Config, Model};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::values::hex;
+use nmdb_json::hex;
 
 #[derive(Model)]
 struct Token {

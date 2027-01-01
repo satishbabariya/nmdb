@@ -14,10 +14,11 @@ use serde_json::json;
 use tokio::sync::{watch, Notify, OwnedSemaphorePermit};
 use tokio::task::spawn_blocking;
 
-use crate::databases::{Open, MAX_ANSWER};
+use nmdb_json::{Query, Shape};
+
+use crate::databases::{Open, MAX_ANSWER, ROWS};
 use crate::error::{Error, Result};
 use crate::http::{Need, Server};
-use crate::request::{Query, Shape};
 use crate::sending::Sending;
 
 /// How often a client gets a sign of life. A connection that is gone is noticed by it, and so is a token that is not valid any more.
@@ -64,7 +65,7 @@ pub async fn live(server: Arc<Server>, database: String, token: String, open: Ar
     })?;
     let mut live = Live { server, database, token, open, answers: Vec::new(), turn: 0, news: Arc::default(), sending: None, _permit: permit };
     for (index, query) in queries.queries.iter().enumerate() {
-        let (request, shape) = query.compile(&live.server.databases.classes).map_err(|error| error.at(format!("queries[{index}]")))?;
+        let (request, shape) = query.compile(&live.server.databases.classes, ROWS).map_err(|error| error.at(format!("queries[{index}]")))?;
         let (sender, receiver) = watch::channel(None);
         let news = live.news.clone();
         let deliver = move |answer: core::result::Result<&Arc<Answer>, &nmdb_bridge::Error>| {

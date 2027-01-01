@@ -1,19 +1,28 @@
 //! What a client asks for.
 
-use axum::http::StatusCode;
 use nmdb_bridge::wire::{command, request, Message, Reader};
 use nmdb_bridge::{Answer, Writer};
 use serde::Deserialize;
 use serde_json::{json, Map, Value as Json};
 
 use crate::classes::{Classes, Kind};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, CONFLICT, NOT_FOUND};
 use crate::values::{argument_from_json, changed_object, key_from_json, list_to_json, object_from_json, object_to_json, to_json};
 
-const DEFAULT_LIMIT: u32 = 1000;
-const MAX_LIMIT: u32 = 10_000;
 /// The engine also has limits for what a condition can have in it.
 const MAX_TEXT: usize = 64 << 10;
+
+/// How many rows an answer can have.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Without a limit in the query
+    pub default: u32,
+    pub max: u32,
+}
+
+impl Limits {
+    pub const NONE: Limits = Limits { default: u32::MAX, max: u32::MAX };
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -55,7 +64,7 @@ pub enum Shape {
 
 impl Query {
     /// The request for the engine.
-    pub fn compile(&self, classes: &Classes) -> Result<(Vec<u8>, Shape)> {
+    pub fn compile(&self, classes: &Classes, limits: Limits) -> Result<(Vec<u8>, Shape)> {
         let (index, class) = classes.find(&self.from)?;
         let numbers = [
             (&self.min, request::MIN),
@@ -98,13 +107,13 @@ impl Query {
             message.u8(request::COUNT);
             (u32::MAX, Shape::Count)
         } else {
-            let limit = self.limit.unwrap_or(DEFAULT_LIMIT);
-            if limit > MAX_LIMIT {
-                return Err(Error::invalid(format!("The limit can be at most {MAX_LIMIT}")));
+            let limit = self.limit.unwrap_or(limits.default);
+            if limit > limits.max {
+                return Err(Error::invalid(format!("The limit can be at most {}", limits.max)));
             }
             message.u8(request::ROWS);
             // One more row than the client gets tells if there are more.
-            (limit + 1, Shape::Rows { class: index.into(), limit: limit as usize })
+            (limit.saturating_add(1), Shape::Rows { class: index.into(), limit: limit as usize })
         };
         add_query(&mut message, index, &text, &self.arguments, self.skip, limit)?;
         Ok((message.0, shape))
@@ -236,7 +245,7 @@ impl Change {
                 let old = writer.read(&find.0)?;
                 let mut old = Reader::new(&old);
                 if old.u32()? == 0 {
-                    return Err(Error::new(StatusCode::NOT_FOUND, "notFound", format!("There is no {name} with this primary key")));
+                    return Err(Error::new(NOT_FOUND, "notFound", format!("There is no {name} with this primary key")));
                 }
                 message.u8(command::UPDATE);
                 message.u16(index);
@@ -265,7 +274,7 @@ impl Change {
                 let (found, expected) = (Reader::new(&writer.read(&message.0)?).u64()?, self.count.expect("it was checked"));
                 if found != expected {
                     let text = format!("{found} objects have the condition, and not {expected}");
-                    return Err(Error::new(StatusCode::CONFLICT, "notAsExpected", text));
+                    return Err(Error::new(CONFLICT, "notAsExpected", text));
                 }
                 Ok(json!({}))
             }

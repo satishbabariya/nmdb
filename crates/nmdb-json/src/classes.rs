@@ -1,7 +1,5 @@
 //! The classes of the objects, which all databases of a server have. They are in the file `classes.json`.
 
-use std::path::Path;
-
 use nmdb_bridge::wire::{collection, flag, kind, tag, Message};
 use serde::Deserialize;
 use serde_json::Map;
@@ -111,12 +109,6 @@ fn simple_type(name: &str) -> Option<u8> {
 }
 
 impl Classes {
-    pub fn load(folder: &Path) -> Result<Self> {
-        let path = folder.join("classes.json");
-        let text = std::fs::read_to_string(&path).map_err(|error| Error::invalid(format!("{}: {error}", path.display())))?;
-        Self::parse(&text).map_err(|error| error.at(path.display()))
-    }
-
     pub fn parse(text: &str) -> Result<Self> {
         let invalid = |error: serde_json::Error| Error::invalid(error.to_string());
         let file: File = serde_json::from_str(text).map_err(invalid)?;

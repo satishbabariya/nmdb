@@ -1,14 +1,10 @@
-//! The thread that waits for changes, and tells those who asked for them.
+//! Finds changes, and tells those who asked for them.
 
 use core::future::Future;
 use core::pin::pin;
-use core::task::{Context, Poll, Waker};
+use core::task::{Context, Poll};
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
-use std::task::Wake;
-use std::thread::{self, Thread};
-use std::time::Duration;
 
 use nmdb::{Changes, Database, ErrorKind, Watch};
 
@@ -91,61 +87,70 @@ impl Live {
     }
 }
 
-struct Unpark(Thread);
-
-impl Wake for Unpark {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
+/// All live requests of a store, and the database that finds out when their answers can be other ones.
+pub(crate) struct Lives {
+    database: Database,
+    lives: BTreeMap<u64, Live>,
+    kept: Kept,
+    /// The version of the database is newer than the published one, because there was an error between the two.
+    is_late: bool,
 }
 
-/// Runs until the sender of the orders is gone. Whoever sends an order wakes the thread.
-pub(crate) fn run(mut database: Database, shared: &Shared, orders: &Receiver<Order>) {
-    let waker = Waker::from(Arc::new(Unpark(thread::current())));
-    let mut context = Context::from_waker(&waker);
-    let mut lives: BTreeMap<u64, Live> = BTreeMap::new();
-    let mut kept = Kept::default();
-    // The version of the database is newer than the published one, because there was an error between the two.
-    let mut is_late = false;
-    loop {
+/// What comes after [`Lives::turn`].
+pub(crate) enum Next {
+    /// The next order or the next version, which wakes the context.
+    Wait,
+    /// Such as when there is no memory left. The next try is later, or after an order.
+    TryAgain,
+}
+
+impl Lives {
+    pub fn new(database: Database) -> Self {
+        Lives { database, lives: BTreeMap::new(), kept: Kept::default(), is_late: false }
+    }
+
+    pub fn follow(&mut self, shared: &Shared, order: Order) {
+        match order {
+            Order::Watch { id, request, deliver } => {
+                // The program can have read a newer version than the one of this thread, and must not go back to an older one.
+                // Without memory for that, the first answer is of the older version, and the next one follows.
+                let was_late = self.is_late;
+                let result = shared.publish(&mut self.database);
+                self.is_late = result.is_err();
+                if result.is_ok_and(|is_new| is_new || was_late) {
+                    self.update(shared);
+                }
+                if let Some(live) = Live::start(&self.database, shared, &mut self.kept, request, deliver) {
+                    self.lives.insert(id, live);
+                }
+            }
+            Order::Forget(id) => self.kept.0 -= self.lives.remove(&id).map_or(0, |live| live.kept()),
+        }
+    }
+
+    /// Goes to the newest version, and delivers what is new, until there is nothing more to do.
+    pub fn turn(&mut self, shared: &Shared, context: &mut Context) -> Next {
         loop {
-            match orders.try_recv() {
-                Ok(Order::Watch { id, request, deliver }) => {
-                    // The program can have read a newer version than the one of this thread, and must not go back to an older one.
-                    // Without memory for that, the first answer is of the older version, and the next one follows.
-                    let was_late = is_late;
-                    let result = shared.publish(&mut database);
-                    is_late = result.is_err();
-                    if result.is_ok_and(|is_new| is_new || was_late) {
-                        lives.values_mut().for_each(|live| live.update(&database, shared, &mut kept));
-                    }
-                    if let Some(live) = Live::start(&database, shared, &mut kept, request, deliver) {
-                        lives.insert(id, live);
-                    }
-                }
-                Ok(Order::Forget(id)) => kept.0 -= lives.remove(&id).map_or(0, |live| live.kept()),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    let closed = Error::new(ErrorKind::NotAllowed, "The database is closed");
-                    lives.values_mut().for_each(|live| (live.deliver)(Err(&closed)));
-                    return;
-                }
+            let changed = pin!(self.database.changed()).poll(context);
+            let result = match changed {
+                Poll::Pending if self.is_late => shared.publish(&mut self.database),
+                Poll::Pending => return Next::Wait,
+                Poll::Ready(result) => result.map_err(Error::from).and_then(|()| shared.publish(&mut self.database)),
+            };
+            self.is_late = result.is_err();
+            if self.is_late {
+                return Next::TryAgain;
             }
+            self.update(shared);
         }
-        let changed = pin!(database.changed()).poll(&mut context);
-        let result = match changed {
-            Poll::Pending if is_late => shared.publish(&mut database),
-            Poll::Pending => {
-                thread::park();
-                continue;
-            }
-            Poll::Ready(result) => result.map_err(Error::from).and_then(|()| shared.publish(&mut database)),
-        };
-        is_late = result.is_err();
-        match result {
-            Ok(_) => lives.values_mut().for_each(|live| live.update(&database, shared, &mut kept)),
-            // Such as when there is no memory left. The next try is later, or after an order.
-            Err(_) => thread::park_timeout(Duration::from_secs(1)),
-        }
+    }
+
+    fn update(&mut self, shared: &Shared) {
+        self.lives.values_mut().for_each(|live| live.update(&self.database, shared, &mut self.kept));
+    }
+
+    pub fn close(mut self) {
+        let closed = Error::new(ErrorKind::NotAllowed, "The database is closed");
+        self.lives.values_mut().for_each(|live| (live.deliver)(Err(&closed)));
     }
 }
