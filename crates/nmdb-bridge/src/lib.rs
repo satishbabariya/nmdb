@@ -10,7 +10,10 @@
 
 mod data;
 mod error;
+#[cfg(not(target_os = "wasi"))]
 pub mod handles;
+#[cfg_attr(target_os = "wasi", path = "follower_without_threads.rs")]
+mod follower;
 mod live;
 mod memory;
 mod request;

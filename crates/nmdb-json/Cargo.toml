@@ -1,0 +1,15 @@
+[package]
+name = "nmdb-json"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Queries, changes and objects of nmdb as JSON, for the server and for web browsers"
+
+[dependencies]
+base64 = "0.23"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+nmdb = { path = "../nmdb" }
+nmdb-bridge = { path = "../nmdb-bridge" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }

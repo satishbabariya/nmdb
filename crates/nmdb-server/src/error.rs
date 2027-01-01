@@ -3,7 +3,6 @@
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use nmdb::ErrorKind;
 use serde_json::json;
 
 #[derive(Clone, Debug)]
@@ -48,23 +47,18 @@ impl core::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl From<nmdb_json::Error> for Error {
+    fn from(error: nmdb_json::Error) -> Self {
+        match StatusCode::from_u16(error.status) {
+            Ok(status) if !error.is_internal() => Error { status, kind: error.kind, message: error.message },
+            _ => Self::internal(error.message),
+        }
+    }
+}
+
 impl From<nmdb_bridge::Error> for Error {
     fn from(error: nmdb_bridge::Error) -> Self {
-        use ErrorKind::*;
-        let status = match error.kind {
-            NotFound => StatusCode::NOT_FOUND,
-            DuplicateKey => StatusCode::CONFLICT,
-            Query | NoSuchClass | NoSuchProperty | TypeMismatch | OutOfBounds | TooLarge | InvalidArgument | NotAllowed => {
-                StatusCode::BAD_REQUEST
-            }
-            // Not a status that says to try again, because the same query takes as long the next time.
-            TimedOut => StatusCode::BAD_REQUEST,
-            OutOfMemory => return Self::new(StatusCode::SERVICE_UNAVAILABLE, "busy", error.message),
-            _ => return Self::internal(error.message),
-        };
-        let mut kind = format!("{:?}", error.kind);
-        kind[..1].make_ascii_lowercase();
-        Error { status, kind, message: error.message }
+        nmdb_json::Error::from(error).into()
     }
 }
 

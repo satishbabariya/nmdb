@@ -3,16 +3,15 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use nmdb::dynamic::ObjectMut;
 use nmdb::{Config, Database, ErrorKind, Frozen, Transaction};
 
 use crate::data::{receive_object, write_object, Data};
-use crate::live::{self, Deliver, Order};
+use crate::follower::Follower;
+use crate::live::{Deliver, Order};
 use crate::request::{self, Query};
 use crate::schema::{self, Classes};
 use crate::wire::{command, invalid, Message, Reader};
@@ -53,9 +52,7 @@ pub struct Store {
     path: PathBuf,
     shared: Arc<Shared>,
     next_id: AtomicU64,
-    /// `None` when the store closes: that ends the thread.
-    orders: Option<Sender<Order>>,
-    thread: Option<JoinHandle<()>>,
+    follower: Follower,
 }
 
 pub(crate) struct Shared {
@@ -108,31 +105,8 @@ impl Store {
         let (path, config, mut classes) = schema::parse(message)?;
         classes.limits = limits;
         let shared = Arc::new(Shared { classes, newest: Mutex::default() });
-        let (orders, received) = channel();
-        let (opened, result) = channel();
-        // A database is for one thread, so that thread opens it.
-        let (its_config, its_shared) = (config.clone(), shared.clone());
-        let run = move || {
-            let open = || -> Result<Database> {
-                let mut database = its_config.open()?;
-                its_shared.publish(&mut database)?;
-                Ok(database)
-            };
-            match open() {
-                Ok(database) => {
-                    let _ = opened.send(Ok(()));
-                    live::run(database, &its_shared, &received);
-                }
-                Err(error) => {
-                    let _ = opened.send(Err(error));
-                }
-            }
-        };
-        let failed = |error: std::io::Error| Error::new(ErrorKind::Io, format!("The database has no thread: {error}"));
-        let thread = thread::Builder::new().name("nmdb".into()).spawn(run).map_err(failed)?;
-        let ended = |_| Error::new(ErrorKind::Other, "The thread of the database ended");
-        let mut store = Store { config, path, shared, next_id: AtomicU64::new(1), orders: Some(orders), thread: Some(thread) };
-        result.recv().map_err(ended)??;
+        let follower = Follower::start(&config, &shared)?;
+        let mut store = Store { config, path, shared, next_id: AtomicU64::new(1), follower };
         // Only now is the file there for sure.
         if let Ok(path) = store.path.canonicalize() {
             store.path = path;
@@ -168,6 +142,8 @@ impl Store {
         transaction.commit().map_err(Error::from)?;
         // The data is saved, so this is no failure of the write. The other thread publishes the version too.
         let _ = self.shared.publish(&mut database);
+        drop(database);
+        self.follower.wake(&self.shared);
         Ok(())
     }
 
@@ -175,34 +151,12 @@ impl Store {
     /// that this returns. An error that says that the database is closed is the last answer.
     pub fn watch(&self, request: &[u8], deliver: Deliver) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.order(Order::Watch { id, request: request.to_vec(), deliver });
+        self.follower.send(&self.shared, Order::Watch { id, request: request.to_vec(), deliver });
         id
     }
 
     pub fn forget(&self, id: u64) {
-        self.order(Order::Forget(id));
-    }
-
-    fn order(&self, order: Order) {
-        if let (Some(orders), Some(thread)) = (&self.orders, &self.thread) {
-            // It fails if the thread has ended by a panic. There are no more changes then.
-            let _ = orders.send(order);
-            thread.thread().unpark();
-        }
-    }
-}
-
-impl Drop for Store {
-    /// Waits until the thread has closed the file.
-    fn drop(&mut self) {
-        self.orders = None;
-        if let Some(thread) = self.thread.take() {
-            thread.thread().unpark();
-            // A function that gets changes can be the one that closes the store.
-            if thread.thread().id() != thread::current().id() {
-                let _ = thread.join();
-            }
-        }
+        self.follower.send(&self.shared, Order::Forget(id));
     }
 }
 

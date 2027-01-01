@@ -65,7 +65,36 @@ jobs:
       - run: |
           rustup toolchain install stable --profile minimal --target wasm32-wasip1 --component rust-src
           rustup default stable
-      - run: web/cargo.sh test --release -p nmdb-core -p nmdb --lib --test api --test typed --no-fail-fast
+      - run: web/cargo.sh test --release -p nmdb-core -p nmdb -p nmdb-bridge --lib --test api --test typed --test store --no-fail-fast
+
+  # The package for web browsers
+  web:
+    name: web-${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-24.04
+            browsers: chromium,firefox
+          - name: macos
+            os: macos-latest
+            browsers: webkit
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      BROWSERS: ${{ matrix.browsers }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          rustup toolchain install stable --profile minimal --target wasm32-wasip1 --component rust-src
+          rustup default stable
+      - run: web/build.sh
+      - run: npm ci && npx playwright install --with-deps ${BROWSERS//,/ } && npm run types && npm test
+        working-directory: web
 
   # The tests that need no cargo run on an emulator with a small phone. `abort` and the tests of `notes` start programs of the computer.
   android:
@@ -231,7 +260,7 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build ccache libssl-dev zlib1g-dev pkg-config
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --target wasm32-wasip1 --component rust-src
           rustup default stable
       - uses: actions/cache@v4
         with:
@@ -241,3 +270,7 @@ jobs:
       - run: python3 migration/tools/unsafe_count.py
       - run: make corpus
       - run: make verify
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: make wasm-check

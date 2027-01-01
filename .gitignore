@@ -6,3 +6,5 @@
 /kotlin/.gradle/
 /kotlin/.kotlin/
 /kotlin/**/build/
+/web/nmdb.wasm
+/web/node_modules/

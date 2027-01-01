@@ -1,0 +1,19 @@
+[package]
+name = "nmdb-web"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "nmdb as WebAssembly, for the JavaScript in the folder `web`"
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+# The crate is empty on other systems.
+[target.'cfg(target_os = "wasi")'.dependencies]
+nmdb-bridge = { path = "../nmdb-bridge" }
+nmdb-json = { path = "../nmdb-json" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }

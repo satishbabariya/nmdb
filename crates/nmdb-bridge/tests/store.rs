@@ -377,6 +377,9 @@ fn live_answers_follow_the_changes() {
     // Another program writes to the file. Here it is another store.
     let other = open(&directory.file());
     write(&other, &[put(command::PUT, &note(2))]).unwrap();
+    if cfg!(target_os = "wasi") {
+        store.forget(0); // Without a thread, a store looks for changes when it is used.
+    }
     assert_eq!(next(&found), [note(2), note(1)]);
     assert_eq!(next(&one), [note(2)]);
     assert_eq!(notes(&store.read(&all()).unwrap()).len(), 3);
@@ -429,7 +432,9 @@ fn live_answers_have_the_changes_of_all_parts() {
 #[test]
 fn a_write_in_a_write_to_the_same_file_is_an_error() {
     let directory = Directory::new("nested");
-    let (store, same) = (open(&directory.file()), open(&directory.0.join(".").join("notes.nmdb")));
+    // WebAssembly cannot know that two paths are for the same file.
+    let another_path = if cfg!(target_os = "wasi") { directory.file() } else { directory.0.join(".").join("notes.nmdb") };
+    let (store, same) = (open(&directory.file()), open(&another_path));
     let other = open(&directory.0.join("other.nmdb"));
     store
         .write(|_| {
@@ -460,6 +465,8 @@ fn the_first_live_answer_is_not_old() {
     while count(&other) != 100 {}
 }
 
+/// Without threads, a store is for one thread.
+#[cfg(not(target_os = "wasi"))]
 #[test]
 fn many_threads_use_one_store() {
     let directory = Directory::new("threads");
@@ -481,6 +488,28 @@ fn many_threads_use_one_store() {
     let mut last = Vec::new();
     while last != 100u64.to_le_bytes() {
         last = live.recv_timeout(SOON).unwrap().unwrap();
+    }
+}
+
+/// There is always a newer version, and an order is done all the same.
+#[cfg(not(target_os = "wasi"))]
+#[test]
+fn a_live_answer_that_always_writes_can_end() {
+    let directory = Directory::new("busy");
+    let (store, other) = (open(&directory.file()), open(&directory.file()));
+    let (sender, received) = channel();
+    let mut next = 0;
+    let deliver = move |_: core::result::Result<&Arc<Answer>, &Error>| {
+        next += 1;
+        write(&other, &[put(command::INSERT, &note(next))]).unwrap();
+        let _ = sender.send(next);
+    };
+    let id = store.watch(&query(request::COUNT, NOTE, "", &[], 0, u32::MAX), Box::new(deliver));
+    while received.recv_timeout(SOON).unwrap() < 20 {}
+    store.forget(id);
+    let end = std::time::Instant::now() + SOON;
+    while received.recv_timeout(SOON).is_ok() {
+        assert!(std::time::Instant::now() < end, "the order waits for ever");
     }
 }
 

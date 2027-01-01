@@ -1,14 +1,10 @@
-//! The thread that waits for changes, and tells those who asked for them.
+//! Finds changes, and tells those who asked for them.
 
 use core::future::Future;
 use core::pin::pin;
-use core::task::{Context, Poll, Waker};
+use core::task::{Context, Poll};
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
-use std::task::Wake;
-use std::thread::{self, Thread};
-use std::time::Duration;
 
 use nmdb::{Changes, Database, ErrorKind, Watch};
 
@@ -91,61 +87,81 @@ impl Live {
     }
 }
 
-struct Unpark(Thread);
-
-impl Wake for Unpark {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
+/// All live requests of a store, and the database that finds out when their answers can be other ones.
+pub(crate) struct Lives {
+    database: Database,
+    lives: BTreeMap<u64, Live>,
+    kept: Kept,
+    /// The version of the database is newer than the published one, because there was an error between the two.
+    is_late: bool,
 }
 
-/// Runs until the sender of the orders is gone. Whoever sends an order wakes the thread.
-pub(crate) fn run(mut database: Database, shared: &Shared, orders: &Receiver<Order>) {
-    let waker = Waker::from(Arc::new(Unpark(thread::current())));
-    let mut context = Context::from_waker(&waker);
-    let mut lives: BTreeMap<u64, Live> = BTreeMap::new();
-    let mut kept = Kept::default();
-    // The version of the database is newer than the published one, because there was an error between the two.
-    let mut is_late = false;
-    loop {
-        loop {
-            match orders.try_recv() {
-                Ok(Order::Watch { id, request, deliver }) => {
-                    // The program can have read a newer version than the one of this thread, and must not go back to an older one.
-                    // Without memory for that, the first answer is of the older version, and the next one follows.
-                    let was_late = is_late;
-                    let result = shared.publish(&mut database);
-                    is_late = result.is_err();
-                    if result.is_ok_and(|is_new| is_new || was_late) {
-                        lives.values_mut().for_each(|live| live.update(&database, shared, &mut kept));
-                    }
-                    if let Some(live) = Live::start(&database, shared, &mut kept, request, deliver) {
-                        lives.insert(id, live);
-                    }
+/// What comes after [`Lives::turn`].
+pub(crate) enum Next {
+    /// The next order or the next version, which wakes the context.
+    Wait,
+    /// There can be a newer version already. Orders come first, because otherwise a program that always writes can keep them waiting.
+    GoOn,
+    /// Such as when there is no memory left. The next try is later, or after an order.
+    TryAgain(#[cfg_attr(not(target_os = "wasi"), expect(dead_code, reason = "a thread tries again by itself"))] Error),
+}
+
+impl Lives {
+    pub fn new(database: Database) -> Self {
+        Lives { database, lives: BTreeMap::new(), kept: Kept::default(), is_late: false }
+    }
+
+    pub fn follow(&mut self, shared: &Shared, order: Order) {
+        match order {
+            Order::Watch { id, request, deliver } => {
+                // The program can have read a newer version than the one of this thread, and must not go back to an older one.
+                // Without memory for that, the first answer is of the older version, and the next one follows.
+                let was_late = self.is_late;
+                let result = shared.publish(&mut self.database);
+                self.is_late = result.is_err();
+                if result.is_ok_and(|is_new| is_new || was_late) {
+                    self.update(shared);
                 }
-                Ok(Order::Forget(id)) => kept.0 -= lives.remove(&id).map_or(0, |live| live.kept()),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    let closed = Error::new(ErrorKind::NotAllowed, "The database is closed");
-                    lives.values_mut().for_each(|live| (live.deliver)(Err(&closed)));
-                    return;
+                if let Some(live) = Live::start(&self.database, shared, &mut self.kept, request, deliver) {
+                    self.lives.insert(id, live);
                 }
             }
+            Order::Forget(id) => self.kept.0 -= self.lives.remove(&id).map_or(0, |live| live.kept()),
         }
-        let changed = pin!(database.changed()).poll(&mut context);
+    }
+
+    /// Goes to the newest version, and delivers what is new.
+    pub fn turn(&mut self, shared: &Shared, context: &mut Context) -> Next {
+        let changed = pin!(self.database.changed()).poll(context);
         let result = match changed {
-            Poll::Pending if is_late => shared.publish(&mut database),
-            Poll::Pending => {
-                thread::park();
-                continue;
-            }
-            Poll::Ready(result) => result.map_err(Error::from).and_then(|()| shared.publish(&mut database)),
+            Poll::Pending if self.is_late => shared.publish(&mut self.database),
+            Poll::Pending => return Next::Wait,
+            Poll::Ready(result) => result.map_err(Error::from).and_then(|()| shared.publish(&mut self.database)),
         };
-        is_late = result.is_err();
-        match result {
-            Ok(_) => lives.values_mut().for_each(|live| live.update(&database, shared, &mut kept)),
-            // Such as when there is no memory left. The next try is later, or after an order.
-            Err(_) => thread::park_timeout(Duration::from_secs(1)),
+        self.is_late = result.is_err();
+        if let Err(error) = result {
+            return Next::TryAgain(error);
         }
+        self.update(shared);
+        Next::GoOn
+    }
+
+    /// Tells all that their answers can be old, where nothing tries again by itself.
+    #[cfg(target_os = "wasi")]
+    pub fn fail(&mut self, error: &Error) {
+        for live in self.lives.values_mut() {
+            live.answer = None;
+            (live.deliver)(Err(error));
+        }
+        self.kept = Kept::default();
+    }
+
+    fn update(&mut self, shared: &Shared) {
+        self.lives.values_mut().for_each(|live| live.update(&self.database, shared, &mut self.kept));
+    }
+
+    pub fn close(mut self) {
+        let closed = Error::new(ErrorKind::NotAllowed, "The database is closed");
+        self.lives.values_mut().for_each(|live| (live.deliver)(Err(&closed)));
     }
 }
