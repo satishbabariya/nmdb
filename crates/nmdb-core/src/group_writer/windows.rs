@@ -94,9 +94,7 @@ impl MapWindow {
 
     /// `encryption_write_barrier(start, size)`: call this after a change.
     pub(super) fn write_barrier(&self, start: *const u8, size: usize) {
-        if let Some(mapping) = self.map.encryption() {
-            mapping.write_barrier(start, size);
-        }
+        self.map.write_barrier_at(start, size);
     }
 }
 

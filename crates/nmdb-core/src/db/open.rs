@@ -217,11 +217,46 @@ impl Opening<'_> {
         }
     }
 
-    /// Opens the lock file and joins the session of the other processes, or starts one.
+    /// Joins the session of the other processes, or starts one.
     ///
     /// # Safety
     /// As for [`db_open`].
     unsafe fn try_open(&mut self) -> Result<Attempt, Error> {
+        let Some(session) = self.open_lock_file()? else { return Ok(Attempt::Retry) };
+        let _lock = session.control_mutex().lock(); // Throws
+        let versions = VersionManager::new(&session)?;
+        // Before `attach`, which can change the file.
+        #[cfg(target_os = "wasi")]
+        {
+            let mut file = File::new();
+            let is_there = file.open(self.db.path(), Access::ReadOnly, Create::Never).is_ok();
+            if is_there && !session.claim(&file)? {
+                let message = [text!("The database is already open by another path: ").as_bytes(), self.db.path()].concat();
+                return Err(Error::new(Class::RuntimeError, code::IncompatibleSession, message));
+            }
+        }
+        // SAFETY: same contract.
+        let attempt = unsafe { self.attach(&session, &versions) }?;
+        if let Attempt::Done = attempt {
+            // The file can be a new one.
+            #[cfg(target_os = "wasi")]
+            session.claim(self.db.alloc.file())?;
+            self.db.version_manager.set(Some(versions));
+            self.db.session.set(Some(session.clone()));
+        }
+        Ok(attempt)
+    }
+
+    /// The list of versions is for other processes, and there are none. So there is no lock file.
+    #[cfg(target_os = "wasi")]
+    fn open_lock_file(&mut self) -> Result<Option<Arc<Session>>, Error> {
+        let (history_type, schema_version) = (self.history_type as i8, self.history_schema_version as u16);
+        Ok(Some(Session::in_process(self.options.durability, history_type, schema_version, true))) // Throws
+    }
+
+    /// `None` if it is not complete yet, or was deleted.
+    #[cfg(not(target_os = "wasi"))]
+    fn open_lock_file(&mut self) -> Result<Option<Arc<Session>>, Error> {
         let mut file = File::new();
         file.open(self.lockfile_path, Access::ReadWrite, Create::Auto)?;
         let map_info = |size| -> Result<MapBase, Error> {
@@ -254,14 +289,14 @@ impl Opening<'_> {
         try_make_dir(self.coordination_dir)?;
 
         let size = match usize::try_from(get_size(&file)?) {
-            Ok(0) | Err(_) => return Ok(Attempt::Retry),
+            Ok(0) | Err(_) => return Ok(None),
             Ok(size) => size.min(size_of::<SharedInfo>()),
         };
         let map = map_info(size)?;
         // SAFETY: the map has at least one page, and other processes change only what are cells here.
         let info = unsafe { &*map.addr().cast::<SharedInfo>() };
         if info.init_complete.load(Ordering::SeqCst) == 0 || !self.lock_file_fits(info, size)? {
-            return Ok(Attempt::Retry);
+            return Ok(None);
         }
         // SAFETY: the file has the shared lock, and its memory a whole object that is complete.
         let session = unsafe { Session::of_file(file, map, self.coordination_dir) }?;
@@ -272,16 +307,7 @@ impl Opening<'_> {
                 &[],
             ));
         }
-
-        let _lock = session.control_mutex().lock(); // Throws
-        let versions = VersionManager::new(&session)?;
-        // SAFETY: same contract.
-        let attempt = unsafe { self.attach(&session, &versions) }?;
-        if let Attempt::Done = attempt {
-            self.db.version_manager.set(Some(versions));
-            self.db.session.set(Some(session.clone()));
-        }
-        Ok(attempt)
+        Ok(Some(session))
     }
 
     /// Checks that this program can use the lock file, of which `size` bytes are in memory. If not, it may be
@@ -420,7 +446,8 @@ impl Opening<'_> {
                 return Ok(Attempt::Retry);
             }
         }
-        if self.options.encryption_key.is_some() {
+        // WebAssembly has no processes.
+        if self.options.encryption_key.is_some() && !cfg!(target_os = "wasi") {
             info.session_initiator_pid.set(u64::from(std::process::id()));
         }
         info.file_format_version.set(self.target_file_format_version as u8);
@@ -662,6 +689,8 @@ impl Db {
                 Ok(top_ref) => (top_ref, None),
             },
         };
+        #[cfg(target_os = "wasi")]
+        info.claim(alloc.file())?;
         let version = info.latest_version_number.get();
         alloc.init_mapping_management(version);
         info.number_of_versions.swap(1, Ordering::SeqCst);

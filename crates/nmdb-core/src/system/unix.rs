@@ -195,6 +195,13 @@ impl Memory {
         self.replace(start, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0)
     }
 
+    /// The system sees the changes in the memory.
+    pub(crate) fn written(&self, _start: usize, _len: usize) {}
+
+    pub(crate) fn flush(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Waits until the first `size` bytes, which this must have, are in the file.
     pub(crate) fn sync(&self, size: usize) -> io::Result<()> {
         assert!(size <= self.size);

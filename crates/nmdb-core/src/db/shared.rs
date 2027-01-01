@@ -367,40 +367,68 @@ pub(super) struct CleanedVersions {
 /// memory. The lock file is locked as long as this exists, so that other processes know that it is in use.
 pub(super) struct Session {
     memory: SessionMemory,
+    /// Keeps the program from opening the file twice.
+    #[cfg(target_os = "wasi")]
+    claim: std::sync::Mutex<Option<crate::system::Claim>>,
     locks: Locks,
 }
 
 enum SessionMemory {
     LockFile { map: MapBase, file: File },
-    Heap(Box<SharedInfo>),
+    /// Of a database in memory, or of a file on a system with one process.
+    Heap { info: Box<SharedInfo>, has_file: bool },
 }
 
 impl Session {
+    fn new(memory: SessionMemory, locks: Locks) -> Self {
+        Session {
+            memory,
+            #[cfg(target_os = "wasi")]
+            claim: Default::default(),
+            locks,
+        }
+    }
+
     /// The session of a lock file, of which the first part is in `map`. `directory` is for other files of the database.
     ///
     /// # Safety
     /// `map` must have a whole `SharedInfo` that is initialized, and `file` must have the shared lock.
     pub(super) unsafe fn of_file(file: File, map: MapBase, directory: &[u8]) -> Result<Arc<Self>, Error> {
         let memory = SessionMemory::LockFile { map, file };
-        Ok(Arc::new(Session { memory, locks: Locks::of_directory(directory)? }))
+        Ok(Arc::new(Session::new(memory, Locks::of_directory(directory)?)))
     }
 
     /// The session of a database in memory.
     pub(super) fn on_heap(history_type: i8, history_schema_version: u16) -> Arc<Self> {
+        Self::in_process(super::durability::MEM_ONLY, history_type, history_schema_version, false)
+    }
+
+    /// The session of a database that only this process has.
+    pub(super) fn in_process(durability: u16, history_type: i8, history_schema_version: u16, has_file: bool) -> Arc<Self> {
         let mut info = Box::<SharedInfo>::new_uninit();
         // SAFETY: this constructs the object, which stays in its box.
-        let memory = SessionMemory::Heap(unsafe {
-            SharedInfo::construct(info.as_mut_ptr(), super::durability::MEM_ONLY, history_type, history_schema_version); // Throws
+        let info = unsafe {
+            SharedInfo::construct(info.as_mut_ptr(), durability, history_type, history_schema_version); // Throws
             info.assume_init()
-        });
-        Arc::new(Session { memory, locks: Locks::of_process() })
+        };
+        Arc::new(Session::new(SessionMemory::Heap { info, has_file }, Locks::of_process()))
+    }
+
+    /// False if the program uses the file already, by another path.
+    #[cfg(target_os = "wasi")]
+    pub(super) fn claim(&self, file: &File) -> Result<bool, Error> {
+        let mut claim = locked(&self.claim);
+        // The file of before is not used any more.
+        *claim = None;
+        *claim = crate::file::claim(file)?;
+        Ok(claim.is_some())
     }
 
     /// The lock file. `None` for a database in memory.
     fn file(&self) -> Option<&File> {
         match &self.memory {
             SessionMemory::LockFile { file, .. } => Some(file),
-            SessionMemory::Heap(_) => None,
+            SessionMemory::Heap { .. } => None,
         }
     }
 
@@ -420,7 +448,7 @@ impl Session {
     }
 
     pub(super) fn is_in_memory(&self) -> bool {
-        self.file().is_none()
+        matches!(self.memory, SessionMemory::Heap { has_file: false, .. })
     }
 }
 
@@ -430,7 +458,7 @@ impl core::ops::Deref for Session {
         match &self.memory {
             // SAFETY: the contract of `of_file`. Other processes change only what are cells and atomics here.
             SessionMemory::LockFile { map, .. } => unsafe { &*map.addr().cast::<SharedInfo>() },
-            SessionMemory::Heap(info) => info,
+            SessionMemory::Heap { info, .. } => info,
         }
     }
 }
@@ -458,6 +486,8 @@ pub(super) struct VersionManager {
 /// The version list as far as it is in memory. A lock file has a map of its own for it, which grows with the list.
 struct Mapped {
     map: Option<MapBase>,
+    /// Without a file, a list that has grown is in a copy of the session, and the list in that one is not used any more.
+    copy: Vec<Cell<u64>>,
     info: NonNull<SharedInfo>,
     /// The number of entries that are in memory.
     entries: u32,
@@ -483,6 +513,16 @@ impl Mapped {
         self.map = Some(map);
         Ok(())
     }
+
+    /// Makes room for so many `entries`, which are more than now, where there is no file.
+    fn move_to_copy(&mut self, entries: u32) {
+        let mut copy = vec![Cell::new(0u64); SharedInfo::size_with(entries).div_ceil(size_of::<u64>())];
+        let to = NonNull::new(copy.as_mut_ptr()).expect("a vector has an address").cast::<SharedInfo>();
+        // SAFETY: the old memory has as many bytes as the old number of entries needs, and the new one has more. Who uses the list has the mutex
+        // of this, so nobody changes it now.
+        unsafe { to.cast::<u8>().copy_from_nonoverlapping(self.info.cast(), SharedInfo::size_with(self.entries)) };
+        (self.info, self.entries, self.copy) = (to, entries, copy);
+    }
 }
 
 fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -492,7 +532,7 @@ fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl VersionManager {
     /// `std::make_unique<FileVersionManager>(file, mutex)` or `std::make_unique<InMemoryVersionManager>(info, mutex)`
     pub(super) fn new(session: &Arc<Session>) -> Result<Arc<Self>, Error> {
-        let mut mapped = Mapped { map: None, info: NonNull::from(&***session), entries: session.readers.entries.get() };
+        let mut mapped = Mapped { map: None, copy: Vec::new(), info: NonNull::from(&***session), entries: session.readers.entries.get() };
         if let Some(file) = session.file() {
             // The file grows before the number of entries does, and both need this mutex.
             let _lock = session.version_list_mutex().lock(); // Throws
@@ -637,12 +677,14 @@ impl VersionManager {
             return;
         }
         // expand_version_list(). C++ writes behind the object if there is no file.
-        let Some(file) = self.session.file() else {
-            panic!("the version list of a database without a file is full");
-        };
         let entries = mapped.versions().head().entries.get().wrapping_add(32);
-        prealloc(file, SharedInfo::size_with(entries) as i64).or_throw();
-        mapped.remap(file, entries).or_throw();
+        match self.session.file() {
+            Some(file) => {
+                prealloc(file, SharedInfo::size_with(entries) as i64).or_throw();
+                mapped.remap(file, entries).or_throw();
+            }
+            None => mapped.move_to_copy(entries),
+        }
         mapped.versions().reserve(entries);
         mapped.versions().try_allocate_entry(top_ref, file_size, version);
     }

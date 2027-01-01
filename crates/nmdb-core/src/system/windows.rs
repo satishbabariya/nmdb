@@ -328,6 +328,13 @@ impl Memory {
         self.try_map(start, size, None).is_ok()
     }
 
+    /// The system sees the changes in the memory.
+    pub(crate) fn written(&self, _start: usize, _len: usize) {}
+
+    pub(crate) fn flush(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Gives the first `size` bytes, which this must have, to the file. A sync of the file must follow, because this does not wait for
     /// the disk.
     pub(crate) fn sync(&self, size: usize) -> io::Result<()> {

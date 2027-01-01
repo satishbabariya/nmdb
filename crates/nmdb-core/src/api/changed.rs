@@ -90,6 +90,8 @@ impl<'a> Changed<'a> {
     }
 
     fn is_ready(&self) -> Result<bool> {
+        #[cfg(target_os = "wasi")]
+        attempt(crate::object_store::external_commit_helper::deliver)?; // Throws
         attempt(|| self.database.coordinator().can_advance(self.database))
     }
 
@@ -102,6 +104,10 @@ impl<'a> Changed<'a> {
             let count = self.signal.lock().count;
             if self.is_ready()? {
                 return Ok(true);
+            }
+            if cfg!(target_os = "wasi") {
+                // Nobody else can write while the only thread waits.
+                return Ok(false);
             }
             let state = self.signal.lock();
             let is_waiting = |state: &mut State| state.count == count;

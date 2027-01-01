@@ -16,7 +16,11 @@ struct Directory(PathBuf);
 
 impl Directory {
     fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("nmdb-bridge-{}-{name}", std::process::id()));
+        let path = match cfg!(target_os = "wasi") {
+            // There is no process with a number, and no directory that the system chose.
+            true => PathBuf::from(format!("/tmp/nmdb-bridge-{name}")),
+            false => std::env::temp_dir().join(format!("nmdb-bridge-{}-{name}", std::process::id())),
+        };
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         Directory(path)

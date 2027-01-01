@@ -71,7 +71,7 @@ pub(crate) struct Region(Memory);
 impl Region {
     /// `mmap(file, size, offset, mapping)` for a file that is not encrypted: a part of a file, which is shared with others that map
     /// it. `offset` must be the start of a page.
-    pub(crate) fn of_file(file: &std::fs::File, access: Access, size: usize, offset: u64) -> Result<Self, Error> {
+    pub(crate) fn of_file(file: &std::sync::Arc<std::fs::File>, access: Access, size: usize, offset: u64) -> Result<Self, Error> {
         Memory::of_file(file, access == Access::ReadWrite, size, offset).map(Region).map_err(|error| {
             let err = errno_of(&error);
             let (size, offset) = (Printable::uint(size as u64), Printable::uint(offset));
@@ -116,6 +116,16 @@ impl Region {
     /// As [`map_file`](Self::map_file), but with zeros that belong to no file.
     pub(crate) fn map_anonymous(&self, start: usize, size: usize) -> bool {
         self.0.map_anonymous(start, size)
+    }
+
+    /// Says that `len` bytes at `start` were changed. A system that maps files knows that itself.
+    pub(crate) fn written(&self, start: usize, len: usize) {
+        self.0.written(start, len);
+    }
+
+    /// Fails if one of the changes could not be written to the file.
+    pub(crate) fn flush(&self) -> Result<(), Error> {
+        self.0.flush().map_err(|error| std_system_error(errno_of(&error), b"writing to the file failed"))
     }
 
     /// `msync(fd, addr, size)`: waits until the first `size` bytes are in the file. Tries again after a signal, at most 1000 times.

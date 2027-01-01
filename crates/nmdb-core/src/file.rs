@@ -498,6 +498,11 @@ pub(crate) fn rw_lock(this: &File, exclusive: bool, non_blocking: bool) -> Resul
     if this.have_lock.load(Ordering::Relaxed) {
         assert_failed(c"Assertion failed: !m_have_lock", 1217);
     }
+    if cfg!(target_os = "wasi") {
+        // There are no other processes, and no locks on files.
+        this.have_lock.store(true, Ordering::Relaxed);
+        return Ok(true);
+    }
     let locked = retry(|| {
         let result = match (exclusive, non_blocking) {
             (true, false) => return handle.lock().map(|()| true),
@@ -514,6 +519,12 @@ pub(crate) fn rw_lock(this: &File, exclusive: bool, non_blocking: bool) -> Resul
     let locked = locked.map_err(|error| system_error(errno_of(&error), b"flock() failed"))?;
     this.have_lock.store(locked, Ordering::Relaxed);
     Ok(locked)
+}
+
+/// `None` if the program uses the file already, by another path.
+#[cfg(target_os = "wasi")]
+pub(crate) fn claim(this: &File) -> Result<Option<system::Claim>, Error> {
+    system::claim(&this.handle(1216)).map_err(|error| system_error(errno_of(&error), b"fstat() failed"))
 }
 
 /// `void rw_unlock() noexcept`
@@ -729,7 +740,10 @@ impl MapBase {
 
     /// `flush()`
     pub(crate) fn flush(&self) -> Result<(), Error> {
-        self.encryption().map_or(Ok(()), EncryptedFileMapping::flush)
+        match (&self.encrypted_mapping, &self.memory) {
+            (Some(mapping), _) => mapping.flush(),
+            (None, memory) => memory.as_ref().map_or(Ok(()), Region::flush),
+        }
     }
 
     /// `try_reserve(file, access, size, offset)`: gets memory, but maps nothing yet.
@@ -805,8 +819,15 @@ impl MapBase {
 
     /// Marks the pages as changed.
     pub(crate) fn write_barrier(&self) {
-        if let Some(mapping) = &self.encrypted_mapping {
-            mapping.write_barrier(self.addr(), self.size);
+        self.write_barrier_at(self.addr(), self.size);
+    }
+
+    /// As [`Self::write_barrier`], for `size` bytes at `addr`, which must be in this map.
+    pub(crate) fn write_barrier_at(&self, addr: *const u8, size: usize) {
+        match (&self.encrypted_mapping, &self.memory) {
+            (Some(mapping), _) => mapping.write_barrier(addr, size),
+            (None, Some(memory)) => memory.written(addr.addr().wrapping_sub(self.addr().addr()), size),
+            (None, None) => {}
         }
     }
 }

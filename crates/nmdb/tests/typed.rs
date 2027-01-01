@@ -12,7 +12,11 @@ struct Directory(PathBuf);
 
 impl Directory {
     fn new(test: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("nmdb-typed-{}-{test}", std::process::id()));
+        let path = match cfg!(target_os = "wasi") {
+            // There is no process with a number, and no directory that the system chose.
+            true => PathBuf::from(format!("/tmp/nmdb-typed-{test}")),
+            false => std::env::temp_dir().join(format!("nmdb-typed-{}-{test}", std::process::id())),
+        };
         std::fs::create_dir_all(&path).unwrap();
         Directory(path)
     }

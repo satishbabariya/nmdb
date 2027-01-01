@@ -127,6 +127,10 @@ impl NullableInts {
     fn unused_int(&self, value: i64) -> i64 {
         const STEP: i64 = 0xffff_fffb; // A prime number
         let mut candidate = (&raw const value).addr() as i64;
+        if cfg!(target_pointer_width = "32") {
+            // Programs do not use numbers as large as the addresses of other systems, but they use ones like these.
+            candidate |= 1 << 46;
+        }
         loop {
             candidate = candidate.wrapping_add(STEP);
             if candidate != value && self.find(Some(candidate), 0..self.len()).is_none() {
