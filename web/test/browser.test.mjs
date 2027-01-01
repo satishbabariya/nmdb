@@ -27,14 +27,12 @@ const SCHEMA = {
 
 for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
   describe(name, { timeout: 120_000 }, () => {
-    let server, browser;
+    let browser;
     before(async () => {
-      server = await serve();
       if (name !== "webkit") browser = await playwright[name].launch();
     });
     after(async () => {
       await browser?.close();
-      server.close();
     });
 
     /** A new user. The ordinary contexts are private windows, and those of WebKit have no place for files, so there it gets a folder. */
@@ -55,6 +53,8 @@ for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
     /** Runs `body` with a function that opens tabs of a new user, in which `db` is the open database. */
     async function withTabs(body) {
       const { context, leave } = await newUser();
+      // WebKit keeps the files of a site in one place for all folders, so each user gets a site too.
+      const server = await serve();
       const errors = [];
       const newTab = async (schema = SCHEMA, options = {}) => {
         const page = await context.newPage();
@@ -94,6 +94,7 @@ for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
         assert.deepEqual(errors, []);
       } finally {
         await leave();
+        server.close();
       }
     }
 
