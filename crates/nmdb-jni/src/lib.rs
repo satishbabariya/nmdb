@@ -5,13 +5,14 @@
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use core::ptr;
+use std::sync::Arc;
 
 use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JByteArray, JClass, JObject, JValue};
 use jni::sys::jlong;
 use jni::{jni_sig, jni_str, Env, EnvUnowned};
 use nmdb_bridge::handles::{self, guarded};
-use nmdb_bridge::{Error, ErrorKind, Result, Writer};
+use nmdb_bridge::{Answer, Error, ErrorKind, Result, Writer};
 
 /// The bytes of an answer or an error, as Kotlin gets them. An array of Java has fewer bytes than 2^31.
 fn packed(result: Result<Vec<u8>>) -> Vec<u8> {
@@ -61,7 +62,7 @@ pub extern "system" fn Java_dev_nmdb_Native_read<'l>(
     database: jlong,
     request: JByteArray<'l>,
 ) -> JByteArray<'l> {
-    answer(env, request, |_, request| handles::get(database as u64)?.read(request))
+    answer(env, request, |_, request| handles::get(database as u64)?.read(request).map(Answer::into_bytes))
 }
 
 /// Calls `run` of `body` with a transaction. It is saved if that returns true.
@@ -102,7 +103,7 @@ pub unsafe extern "system" fn Java_dev_nmdb_Native_writerRead<'l>(
 ) -> JByteArray<'l> {
     let writer = ptr::with_exposed_provenance::<Writer>(writer as usize);
     // SAFETY: the caller guarantees that the transaction exists, and that nothing changes it during the call.
-    answer(env, request, |_, request| unsafe { &*writer }.read(request))
+    answer(env, request, |_, request| unsafe { &*writer }.read(request).map(Answer::into_bytes))
 }
 
 /// # Safety
@@ -135,8 +136,8 @@ pub extern "system" fn Java_dev_nmdb_Native_watch<'l>(
         let failed = |error: jni::errors::Error| Error::new(ErrorKind::Other, error.to_string());
         let vm = env.get_java_vm().map_err(failed)?;
         let receiver = env.new_global_ref(&receiver).map_err(failed)?;
-        let deliver = move |answer: core::result::Result<&[u8], &Error>| {
-            let bytes = packed(answer.map(<[u8]>::to_vec).map_err(Clone::clone));
+        let deliver = move |answer: core::result::Result<&Arc<Answer>, &Error>| {
+            let bytes = packed(answer.map(|answer| answer.to_vec()).map_err(Clone::clone));
             // The thread is only attached during the call. A Java program could not end otherwise as long as the database is open.
             let result = vm.attach_current_thread_for_scope(|env| -> jni::errors::Result<()> {
                 let bytes = env.byte_array_from_slice(&bytes)?;

@@ -61,7 +61,7 @@ export class Nmdb {
         let missing = body.queries.length;
         const response = await this.#send("live", body, signal);
         for await (const { event, data } of events(response.body)) {
-          if (event === "error") throw new NmdbError(data.error.kind === "internal" ? 500 : 400, data.error);
+          if (event === "error") throw new NmdbError(["internal", "busy"].includes(data.error.kind) ? 500 : 400, data.error);
           if (!(data.query in answers)) missing--;
           answers[data.query] = data.answer;
           wait = 500;

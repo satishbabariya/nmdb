@@ -12,6 +12,7 @@ mod data;
 mod error;
 pub mod handles;
 mod live;
+mod memory;
 mod request;
 mod schema;
 mod store;
@@ -20,6 +21,7 @@ pub mod wire;
 pub use error::Error;
 pub use nmdb::ErrorKind;
 pub use live::Deliver;
-pub use store::{Store, Writer};
+pub use memory::{Answer, Memory, Reserved};
+pub use store::{Limits, Store, Writer};
 
 pub type Result<T> = core::result::Result<T, Error>;

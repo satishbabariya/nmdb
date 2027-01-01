@@ -4,6 +4,7 @@ use base64::prelude::{Engine, BASE64_STANDARD};
 use chrono::{DateTime, SecondsFormat};
 use nmdb::dynamic::Value;
 use nmdb_bridge::wire::{tag, Message, Reader};
+use nmdb_bridge::Answer;
 use serde_json::{Map, Value as Json};
 
 use crate::classes::{Class, Classes, Collection, Kind, Property};
@@ -11,69 +12,132 @@ use crate::error::{Error, Result};
 
 const NANOSECONDS: i32 = 1_000_000_000;
 
-/// Takes an object from a message.
-pub fn object_to_json(reader: &mut Reader, classes: &Classes, class: &Class) -> Result<Json> {
-    let mut object = Map::with_capacity(class.properties.len());
-    for property in &class.properties {
-        object.insert(property.name.clone(), to_json(reader, classes, property.kind)?);
-    }
-    Ok(Json::Object(object))
+/// Takes an object from a message, and adds it to a text. The JSON is made as a text at once, because a tree of it would need many times the memory.
+pub fn object_to_json(text: &mut Answer, reader: &mut Reader, classes: &Classes, class: &Class) -> Result<()> {
+    list_to_json(text, b"{}", &class.properties, |text, property| {
+        string_to_json(text, &property.name)?;
+        text.add(b":")?;
+        to_json(text, reader, classes, property.kind)
+    })
 }
 
-/// Takes a value from a message. The kind is that of the property.
-pub fn to_json(reader: &mut Reader, classes: &Classes, kind: Kind) -> Result<Json> {
+/// Adds the elements with commas between them, in these brackets.
+pub fn list_to_json<T>(
+    text: &mut Answer,
+    brackets: &[u8; 2],
+    elements: impl IntoIterator<Item = T>,
+    mut add: impl FnMut(&mut Answer, T) -> Result<()>,
+) -> Result<()> {
+    text.add(&brackets[..1])?;
+    for (index, element) in elements.into_iter().enumerate() {
+        if index > 0 {
+            text.add(b",")?;
+        }
+        add(text, element)?;
+    }
+    Ok(text.add(&brackets[1..])?)
+}
+
+/// Takes a value from a message, and adds it to a text. The kind is that of the property.
+pub fn to_json(text: &mut Answer, reader: &mut Reader, classes: &Classes, kind: Kind) -> Result<()> {
     match reader.rest().first() {
         Some(&tag::LIST) => {
             reader.u8()?;
-            Ok(Json::Array((0..reader.u32()?).map(|_| to_json(reader, classes, kind)).collect::<Result<_>>()?))
+            list_to_json(text, b"[]", 0..reader.u32()?, |text, _| to_json(text, reader, classes, kind))
         }
         Some(&tag::MAP) => {
             reader.u8()?;
-            let len = reader.u32()?;
-            let entry = |_| Ok((reader.text()?.to_string(), to_json(reader, classes, kind)?));
-            Ok(Json::Object((0..len).map(entry).collect::<Result<_>>()?))
+            list_to_json(text, b"{}", 0..reader.u32()?, |text, _| {
+                string_to_json(text, reader.text()?)?;
+                text.add(b":")?;
+                to_json(text, reader, classes, kind)
+            })
         }
         Some(&tag::PART) => {
             reader.u8()?;
             let Kind::Part(class) = kind else { return Err(Error::internal("a property has a part of no class")) };
-            object_to_json(reader, classes, &classes.all[class])
+            object_to_json(text, reader, classes, &classes.all[class])
         }
-        _ => simple_to_json(reader.value()?),
+        _ => simple_to_json(text, reader.value()?),
     }
 }
 
-fn simple_to_json(value: Value) -> Result<Json> {
-    Ok(match value {
-        Value::Null => Json::Null,
-        Value::Int(value) => value.into(),
-        Value::Bool(value) => value.into(),
+fn simple_to_json(text: &mut Answer, value: Value) -> Result<()> {
+    let mut quoted = |value: &str| string_to_json(text, value);
+    match value {
+        Value::Null => Ok(text.add(b"null")?),
+        Value::Int(value) => Ok(text.add(value.to_string().as_bytes())?),
+        Value::Bool(value) => Ok(text.add(value.to_string().as_bytes())?),
         // The shortest text for the number, which has fewer digits than that of the same number as an `f64`.
-        Value::Float(value) => number_to_json(value.to_string().parse().unwrap_or(value.into())),
-        Value::Double(value) => number_to_json(value),
-        Value::String(text) => text.into(),
-        Value::Binary(bytes) => BASE64_STANDARD.encode(bytes).into(),
+        Value::Float(value) => number_to_json(text, value.to_string().parse().unwrap_or(value.into())),
+        Value::Double(value) => number_to_json(text, value),
+        Value::String(value) => quoted(value),
+        Value::Binary(bytes) => {
+            text.add(b"\"")?;
+            // Three bytes are four characters, so no part but the last has padding.
+            bytes.chunks(3 << 10).try_for_each(|part| text.add(BASE64_STANDARD.encode(part).as_bytes()))?;
+            Ok(text.add(b"\"")?)
+        }
         Value::Timestamp(seconds, nanoseconds) => {
             let (seconds, nanoseconds) = if nanoseconds < 0 { (seconds - 1, nanoseconds + NANOSECONDS) } else { (seconds, nanoseconds) };
             let date = DateTime::from_timestamp(seconds, nanoseconds as u32).ok_or_else(|| Error::internal("a date is out of range"))?;
-            date.to_rfc3339_opts(SecondsFormat::AutoSi, true).into()
+            quoted(&date.to_rfc3339_opts(SecondsFormat::AutoSi, true))
         }
-        Value::ObjectId(id) => hex(&id).into(),
+        Value::ObjectId(id) => quoted(&hex(&id)),
         Value::Uuid(id) => {
             let hex = hex(&id);
-            [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-").into()
+            quoted(&[&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-"))
         }
-        Value::Decimal(value) => value.to_string().into(),
-        other => return Err(Error::internal(format!("{other:?} is not a simple value"))),
-    })
+        Value::Decimal(value) => quoted(&value.to_string()),
+        other => Err(Error::internal(format!("{other:?} is not a simple value"))),
+    }
 }
 
 /// JSON has no numbers for the three others.
-fn number_to_json(value: f64) -> Json {
+fn number_to_json(text: &mut Answer, value: f64) -> Result<()> {
     match serde_json::Number::from_f64(value) {
-        Some(number) => Json::Number(number),
-        None if value.is_nan() => "NaN".into(),
-        None if value > 0.0 => "Infinity".into(),
-        None => "-Infinity".into(),
+        Some(number) => Ok(text.add(number.to_string().as_bytes())?),
+        None if value.is_nan() => string_to_json(text, "NaN"),
+        None if value > 0.0 => string_to_json(text, "Infinity"),
+        None => string_to_json(text, "-Infinity"),
+    }
+}
+
+fn string_to_json(text: &mut Answer, value: &str) -> Result<()> {
+    text.add(b"\"")?;
+    let mut rest = value.as_bytes();
+    while let Some(index) = rest.iter().position(|byte| matches!(byte, b'"' | b'\\' | ..0x20)) {
+        text.add(&rest[..index])?;
+        match rest[index] {
+            byte @ (b'"' | b'\\') => text.add(&[b'\\', byte])?,
+            b'\n' => text.add(b"\\n")?,
+            byte => text.add(format!("\\u{byte:04x}").as_bytes())?,
+        }
+        rest = &rest[index + 1..];
+    }
+    text.add(rest)?;
+    Ok(text.add(b"\"")?)
+}
+
+/// Takes a value from a message, and does nothing with it.
+fn skip(reader: &mut Reader, classes: &Classes, kind: Kind) -> Result<()> {
+    match (reader.rest().first(), kind) {
+        (Some(&tag::LIST), _) => {
+            reader.u8()?;
+            (0..reader.u32()?).try_for_each(|_| skip(reader, classes, kind))
+        }
+        (Some(&tag::MAP), _) => {
+            reader.u8()?;
+            (0..reader.u32()?).try_for_each(|_| {
+                reader.text()?;
+                skip(reader, classes, kind)
+            })
+        }
+        (Some(&tag::PART), Kind::Part(class)) => {
+            reader.u8()?;
+            classes.all[class].properties.iter().try_for_each(|property| skip(reader, classes, property.kind))
+        }
+        _ => Ok(reader.value().map(drop)?),
     }
 }
 
@@ -110,7 +174,7 @@ pub fn changed_object(message: &mut Message, classes: &Classes, class: &Class, m
     check_names(class, changes)?;
     for property in &class.properties {
         let start = old.rest();
-        to_json(&mut old, classes, property.kind)?;
+        skip(&mut old, classes, property.kind)?;
         match changes.get(&property.name) {
             Some(value) => property_from_json(message, classes, property, Some(value))?,
             None => message.0.extend_from_slice(&start[..start.len() - old.rest().len()]),
@@ -279,4 +343,26 @@ pub fn argument_from_json(message: &mut Message, json: &Json) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use nmdb_bridge::Memory;
+
+    use super::*;
+
+    #[test]
+    fn texts_are_valid_json() {
+        for value in ["", "a", "\"", "\\\"\n\r\t\0\u{1f}x\u{7f}", "ü\u{2028}😀\\", "\n\na\n"] {
+            let mut text = Answer::new(&Memory::new(1000), 1000);
+            string_to_json(&mut text, value).unwrap();
+            assert_eq!(serde_json::from_slice::<String>(&text).unwrap(), value);
+        }
+        for len in [0, 1, 3071, 3072, 3073, 9000] {
+            let bytes = vec![b'x'; len];
+            let mut text = Answer::new(&Memory::new(100_000), 100_000);
+            simple_to_json(&mut text, Value::Binary(&bytes)).unwrap();
+            assert_eq!(BASE64_STANDARD.decode(serde_json::from_slice::<String>(&text).unwrap()).unwrap(), bytes);
+        }
+    }
 }

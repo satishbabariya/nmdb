@@ -57,6 +57,9 @@ impl From<nmdb_bridge::Error> for Error {
             Query | NoSuchClass | NoSuchProperty | TypeMismatch | OutOfBounds | TooLarge | InvalidArgument | NotAllowed => {
                 StatusCode::BAD_REQUEST
             }
+            // Not a status that says to try again, because the same query takes as long the next time.
+            TimedOut => StatusCode::BAD_REQUEST,
+            OutOfMemory => return Self::new(StatusCode::SERVICE_UNAVAILABLE, "busy", error.message),
             _ => return Self::internal(error.message),
         };
         let mut kind = format!("{:?}", error.kind);

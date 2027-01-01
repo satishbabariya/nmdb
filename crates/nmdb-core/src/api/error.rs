@@ -63,6 +63,10 @@ pub enum ErrorKind {
     InvalidArgument,
     /// The operation is not possible for this object, or not at this time.
     NotAllowed,
+    /// The time of [`with_time_limit`](super::with_time_limit) is over.
+    TimedOut,
+    /// There is not enough memory.
+    OutOfMemory,
     /// Any other error
     Other,
 }
@@ -149,6 +153,8 @@ impl Error {
             | codes::CrossTableLinkTarget
             | codes::WrongThread
             | codes::WrongTransactionState => NotAllowed,
+            codes::ExecutionTimeLimitExceeded => TimedOut,
+            codes::OutOfMemory => OutOfMemory,
             _ => Other,
         }
     }

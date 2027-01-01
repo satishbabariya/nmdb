@@ -139,6 +139,10 @@ has 64 bits, but a number in JavaScript is only exact up to 2^53: send a larger 
 
 `{"error": {"kind": "duplicateKey", "message": "changes[0]: …"}}`, with a status of HTTP. Programs can use `kind`. The message is for people.
 
+- `timedOut` (400): the query or the changes took longer than the server allows. The same request will take as long again.
+- `tooLarge` (400 or 413): the answer or the request is larger than what the server allows. Ask for less at a time.
+- `busy` (503): others use the memory now. The same request can work later.
+
 ## JavaScript
 
 The server has the client at `/nmdb.js`, for browsers and Node.js:
@@ -160,10 +164,14 @@ If the page is on another address than the server, `--allow-origin https://app.e
 ## Before others can reach it
 
 - The server has no encryption of its own, and answers only this computer if you do not give another `--address`. Put a proxy with TLS in front, such as
-  Caddy or nginx. That one also has to limit how many requests a client sends, and how slowly.
-- A user with a token can ask for something that takes long, such as a condition that follows many links. One database has at most four reads at the same
-  time, so the others go on, but nothing stops a query. An answer, and all live answers of a database together, have at most about 64 MB. An older
-  answer that is still on its way to a slow client is not counted there, so many users at once can still need more memory than there is.
+  Caddy or nginx. That one also has to limit how many requests and connections a client has.
+- A query, a live answer and all changes of a write have 10 seconds each. `--query-seconds 2` changes that. One database has at most four reads and one
+  write at the same time.
+- All requests and answers together use at most 1024 MB of memory, and those of one database 256 MB. `--memory 4096` changes the first. An answer counts
+  as long as the server needs it, also while it is on its way. A client that takes less than about 128 KB in a second loses its connection when an answer
+  is large. One answer, and all live answers of a database together, have at most 64 MB.
+- What a query needs while it runs is not counted: some bytes for each object that it finds, and more to sort them. A write also needs memory for the
+  parts of the file that it changes. So leave some memory free, and do not let a stranger's database grow without an end.
 - An open database needs three open files and two threads. It is closed when nobody used it for a minute. Allow enough files, such as with
   `ulimit -n 20000`.
 - To make a backup, stop the server and copy the folder.

@@ -10,6 +10,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::error::OrThrow;
+use crate::time_limit::step;
 use core::any::Any;
 use core::ops::Range;
 
@@ -169,6 +170,7 @@ impl Node {
     }
 
     fn find_first(&mut self, cluster: &Cluster, rows: Range<usize>) -> Option<usize> {
+        step(1); // Throws
         self.condition.find_first(&self.base, cluster, rows)
     }
 

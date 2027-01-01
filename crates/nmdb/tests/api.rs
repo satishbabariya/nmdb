@@ -6,7 +6,7 @@ use std::pin::pin;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::task::{Context, Wake, Waker};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nmdb::dynamic::{Class, FromValue, Property, Type, Value};
 use nmdb::{Config, Database, Error, ErrorKind, Result};
@@ -1189,5 +1189,115 @@ fn hostile_queries() -> Result<()> {
     assert_eq!(names(&database, &format!("name LIKE '{}b'", "*a".repeat(400)), &[])?.len(), 0);
     assert_eq!(names(&database, &format!("name LIKE[c] '{}*b'", "*A".repeat(400)), &[])?.len(), 0);
     assert_eq!(names(&database, &format!("name LIKE[c] '{}'", "*A".repeat(400)), &[])?.len(), 1);
+    Ok(())
+}
+
+/// Each of these takes much longer than its time limit.
+#[test]
+fn slow_queries_end_in_time() -> Result<()> {
+    let directory = Directory::new("slow");
+    let mut database = people(&directory);
+    database.write(|tx| {
+        tx.dynamic_mut().create_with_key("Person", 4)?.set("name", &*"a".repeat(4 << 20))?;
+        let ada = tx.dynamic().find("Person", 1)?.unwrap().key();
+        let keys = (10..20_010)
+            .map(|id| {
+                let mut person = tx.dynamic_mut().create_with_key("Person", id)?;
+                person.set("age", id)?.set("best", ada)?;
+                Ok(person.key())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut ada = tx.dynamic_mut().find_mut("Person", 1)?.unwrap();
+        ada.set("best", ada.key())?;
+        keys.into_iter().try_for_each(|key| ada.list("friends")?.push(key))
+    })?;
+
+    let a = "a".repeat(200_000);
+    let sort = format!("TRUEPREDICATE SORT({})", vec![format!("{}age ASC", "best.".repeat(90)); 32].join(", "));
+    let any = (0..5000).map(|n| format!("age + {n} == -1")).collect::<Vec<_>>().join(" OR ");
+    let slow = [
+        ("name LIKE $0", format!("*{a}b")),
+        ("name LIKE[c] $0", format!("*{a}B")),
+        ("name CONTAINS $0", format!("{a}b{a}")),
+        ("name CONTAINS[c] $0", format!("{a}B{a}")),
+        ("best.best.name LIKE $0 AND id == 4 OR name LIKE $0", format!("*{a}b")),
+        ("best.friends.age == -1", String::new()),
+        ("best.friends.name CONTAINS $0", "x".into()),
+        ("best.friends.@sum.age == -1", String::new()),
+        ("SUBQUERY(best.friends, $x, $x.age == -1).@count > 0", String::new()),
+        (&sort, String::new()),
+        (&any, String::new()),
+    ];
+    let limit = Duration::from_millis(100);
+    // A computer that has much else to do, or a build for debugging, is slower.
+    let is_in_time = |start: Instant| start.elapsed() < limit + Duration::from_secs(2);
+    for (text, argument) in &slow {
+        let arguments = if argument.is_empty() { &[][..] } else { &[Value::from(&**argument)] };
+        let what = &text[..text.len().min(60)];
+        let start = Instant::now();
+        let result = nmdb::with_time_limit(limit, || database.dynamic().query("Person", text, arguments)?.len());
+        // Only this one counts without the order.
+        if *text == sort {
+            assert_eq!(result?, 20_004);
+            let result = nmdb::with_time_limit(limit, || database.dynamic().query("Person", text, arguments)?.get(0).map(drop));
+            assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+        } else {
+            assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut, "{what}");
+        }
+        println!("{what}: {:?}", start.elapsed());
+        assert!(is_in_time(start), "{what}: {:?}", start.elapsed());
+        assert_eq!(names(&database, "id < 3", &[])?, ["Ada", "Grace"]);
+    }
+
+    // The transaction goes on after the error, and nothing is deleted.
+    let count = |database: &Database| database.dynamic().all("Person")?.len();
+    database.write(|tx| {
+        let result = nmdb::with_time_limit(limit, || tx.dynamic_mut().delete_where("Person", "best.friends.age == -1", &[]));
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+        tx.dynamic_mut().create_with_key("Person", 5).map(drop)
+    })?;
+    assert_eq!(count(&database)?, 20_005);
+
+    // The queries together have one limit. The one of an outer call holds inside of another.
+    let result = nmdb::with_time_limit(limit, || {
+        nmdb::with_time_limit(Duration::MAX, || {
+            while names(&database, "id == 1", &[])?.len() == 1 {}
+            Result::Ok(())
+        })
+    });
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::TimedOut);
+    Ok(())
+}
+
+/// An error in the middle of a query leaves nothing half done.
+#[test]
+fn all_goes_on_after_a_time_limit() -> Result<()> {
+    let directory = Directory::new("after-limit");
+    let mut database = people(&directory);
+    let sorted = "age > 1 SORT(name DESC)";
+    let found = database.dynamic().query("Person", sorted, &[])?;
+    let out_of_time = |body: &mut dyn FnMut() -> Result<()>| {
+        assert_eq!(nmdb::with_time_limit(Duration::ZERO, body).unwrap_err().kind(), ErrorKind::TimedOut);
+    };
+    out_of_time(&mut || found.len().map(drop));
+    out_of_time(&mut || found.get(0).map(drop));
+    assert_eq!((found.len()?, found.get(0)?.get::<&str>("name")?), (2, "Grace"));
+
+    // The queries that are watched run again in a refresh. They have no limit, because their changes would be lost.
+    let mut watch = database.dynamic().query("Person", sorted, &[])?.watch()?;
+    watch.changes();
+    let mut other = directory.config().open()?;
+    for id in 10..12 {
+        other.write(|tx| tx.dynamic_mut().create_with_key("Person", id)?.set("name", "Zoe")?.set("age", 50).map(drop))?;
+        assert!(nmdb::with_time_limit(Duration::ZERO, || database.refresh())?);
+        assert_eq!(names(&database, sorted, &[])?.len() as i64, id - 7);
+    }
+    assert!(!watch.changes().is_empty());
+    database.write(|tx| tx.dynamic_mut().create_with_key("Person", 20)?.set("age", 50).map(drop))?;
+    nmdb::with_time_limit(Duration::ZERO, || {
+        database.write(|tx| tx.dynamic_mut().create_with_key("Person", 21)?.set("age", 50).map(drop))
+    })?;
+    assert_eq!(names(&database, sorted, &[])?.len(), 6);
+    assert!(!watch.changes().is_empty());
     Ok(())
 }

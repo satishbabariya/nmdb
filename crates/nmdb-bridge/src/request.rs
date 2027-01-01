@@ -5,8 +5,8 @@ use nmdb::{Changes, View, Watch};
 
 use crate::data::send_object;
 use crate::schema::{Classes, Declared};
-use crate::wire::{invalid, request, Message, Reader};
-use crate::Result;
+use crate::wire::{invalid, request, Reader};
+use crate::{Answer, Result};
 
 /// How many parts can be inside each other for a watch to see a change of the innermost. It is in the `DeepChangeChecker` of the engine.
 const WATCHED_DEPTH: usize = 3;
@@ -75,15 +75,17 @@ fn with_names(text: &str) -> Result<String> {
 }
 
 /// Answers a request. It is an error if the objects need more bytes than an answer can have.
-pub(crate) fn read(view: &View, classes: &Classes, message: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn read(view: &View, classes: &Classes, message: &[u8]) -> Result<Answer> {
     let mut reader = Reader::new(message);
-    let mut answer = Message::default();
+    let mut answer = Answer::new(&classes.limits.memory, classes.limits.max_answer);
+    // For what is not an object
+    answer.room(8)?;
     match reader.u8()? {
         request::ROWS => {
             let query = Query::parse(&mut reader)?;
             let found = query.run(view, classes)?;
             let count = found.len()?.saturating_sub(query.skip).min(query.limit);
-            answer.len(count)?;
+            answer.message.len(count)?;
             for index in query.skip..query.skip + count {
                 send_object(&mut answer, view, classes, query.class.into(), &found.get(index)?)?;
             }
@@ -91,12 +93,12 @@ pub(crate) fn read(view: &View, classes: &Classes, message: &[u8]) -> Result<Vec
         request::COUNT => {
             let query = Query::parse(&mut reader)?;
             let count = query.run(view, classes)?.len()?.saturating_sub(query.skip).min(query.limit);
-            answer.u64(count as u64);
+            answer.message.u64(count as u64);
         }
         request::FIND => {
             let (class, key) = parse_find(&mut reader)?;
             let found = view.dynamic().find(&classes.get(class)?.name, key)?;
-            answer.len(found.iter().len())?;
+            answer.message.len(found.iter().len())?;
             if let Some(object) = found {
                 send_object(&mut answer, view, classes, class.into(), &object)?;
             }
@@ -118,7 +120,8 @@ pub(crate) fn read(view: &View, classes: &Classes, message: &[u8]) -> Result<Vec
         }
         other => return Err(invalid(format!("There is no request with the number {other}"))),
     }
-    Ok(answer.0)
+    answer.end();
+    Ok(answer)
 }
 
 fn parse_find<'a>(reader: &mut Reader<'a>) -> Result<(u16, Value<'a>)> {
@@ -127,8 +130,8 @@ fn parse_find<'a>(reader: &mut Reader<'a>) -> Result<(u16, Value<'a>)> {
     Ok(find)
 }
 
-/// Finds when the answer to a request can be another one. True if it can also be another one without a change in the watch.
-pub(crate) fn watch(view: &View, classes: &Classes, message: &[u8]) -> Result<(Watch<Changes>, bool)> {
+/// Finds when the answer to a request can be another one. `None` if it can also be another one without a change in the watch.
+pub(crate) fn watch(view: &View, classes: &Classes, message: &[u8]) -> Result<Option<Watch<Changes>>> {
     let mut reader = Reader::new(message);
     let (index, found) = match reader.u8()? {
         request::FIND => {
@@ -144,7 +147,8 @@ pub(crate) fn watch(view: &View, classes: &Classes, message: &[u8]) -> Result<(W
             (query.class, query.run(view, classes)?)
         }
     };
-    Ok((found.watch()?, classes.has_parts_below(index.into(), WATCHED_DEPTH)))
+    let watch = found.watch()?;
+    Ok((!classes.has_parts_below(index.into(), WATCHED_DEPTH)).then_some(watch))
 }
 
 #[cfg(test)]

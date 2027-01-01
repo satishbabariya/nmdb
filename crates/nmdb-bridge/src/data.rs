@@ -6,8 +6,8 @@ use nmdb::dynamic::{Object, ObjectMut, Value};
 use nmdb::{ErrorKind, View};
 
 use crate::schema::{Classes, Collection, Field, Kind};
-use crate::wire::{invalid, tag, too_large, Message, Reader};
-use crate::{Error, Result};
+use crate::wire::{invalid, tag, Reader};
+use crate::{Answer, Error, Reserved, Result};
 
 /// What a property has.
 #[derive(Clone, Debug)]
@@ -37,27 +37,46 @@ impl PartialEq for Data<'_> {
     }
 }
 
-/// Reads all properties of an object.
-fn read_object<'a>(object: &Object<'a>, classes: &Classes, class: usize) -> Result<Vec<Data<'a>>> {
-    classes.all[class].fields.iter().map(|field| read_field(object, classes, field)).collect()
+/// The bytes for this many elements. The number is not known when a `Vec` gets them, so it has more room than it needs.
+fn size_of(count: usize) -> usize {
+    count.saturating_mul(2 * core::mem::size_of::<Data>())
 }
 
-fn read_field<'a>(object: &Object<'a>, classes: &Classes, field: &Field) -> Result<Data<'a>> {
+/// Reads all properties of an object. They count as `used`, as long as that is there.
+fn read_object<'a>(object: &Object<'a>, classes: &Classes, class: usize, used: &mut Reserved) -> Result<Vec<Data<'a>>> {
+    let fields = &classes.all[class].fields;
+    used.add(size_of(fields.len()))?;
+    fields.iter().map(|field| read_field(object, classes, field, used)).collect()
+}
+
+fn read_field<'a>(object: &Object<'a>, classes: &Classes, field: &Field, used: &mut Reserved) -> Result<Data<'a>> {
     let name = &field.name;
-    let part = |object: &Object<'a>, class| read_object(object, classes, class).map(Data::Part);
+    let part = |object: &Object<'a>, class, used: &mut Reserved| read_object(object, classes, class, used).map(Data::Part);
     Ok(match (field.collection, field.kind) {
         (Collection::None, Kind::Part(class)) => match object.linked(name)? {
-            Some(object) => part(&object, class)?,
+            Some(object) => part(&object, class, used)?,
             None => Data::Value(Value::Null),
         },
         (Collection::None, _) => Data::Value(object.get(name)?),
         (Collection::List, Kind::Part(class)) => {
-            Data::List(object.list(name)?.objects().map(|object| part(&object?, class)).collect::<Result<_>>()?)
+            let list = object.list(name)?;
+            used.add(size_of(list.len()?))?;
+            Data::List(list.objects().map(|object| part(&object?, class, used)).collect::<Result<_>>()?)
         }
-        (Collection::List, _) => Data::List(simple(object.list(name)?.iter())?),
-        (Collection::Set, _) => Data::List(simple(object.set_of(name)?.iter())?),
+        (Collection::List, _) => {
+            let list = object.list(name)?;
+            used.add(size_of(list.len()?))?;
+            Data::List(simple(list.iter())?)
+        }
+        (Collection::Set, _) => {
+            let set = object.set_of(name)?;
+            used.add(size_of(set.len()?))?;
+            Data::List(simple(set.iter())?)
+        }
         (Collection::Map, kind) => {
             let map = object.dictionary(name)?;
+            // Each element also has a key.
+            used.add(size_of(map.len()?).saturating_mul(2))?;
             let mut read = BTreeMap::new();
             for element in map.iter::<Value>() {
                 let (key, value) = element?;
@@ -67,7 +86,7 @@ fn read_field<'a>(object: &Object<'a>, classes: &Classes, field: &Field) -> Resu
                 }
                 let value = match kind {
                     Kind::Part(class) => match map.object(key)? {
-                        Some(object) => part(&object, class)?,
+                        Some(object) => part(&object, class, used)?,
                         None => continue,
                     },
                     _ => Data::Value(value),
@@ -83,47 +102,49 @@ fn simple<'a>(values: impl Iterator<Item = nmdb::Result<Value<'a>>>) -> Result<V
     values.map(|value| Ok(Data::Value(value?))).collect()
 }
 
-/// Adds an object to a message.
-pub(crate) fn send_object(message: &mut Message, view: &View, classes: &Classes, class: usize, object: &Object) -> Result<()> {
-    send_fields(message, view, classes, class, &read_object(object, classes, class)?)
+/// Adds an object to an answer.
+pub(crate) fn send_object(answer: &mut Answer, view: &View, classes: &Classes, class: usize, object: &Object) -> Result<()> {
+    let mut used = Reserved::new(&classes.limits.memory);
+    send_fields(answer, view, classes, class, &read_object(object, classes, class, &mut used)?)
 }
 
-fn send_fields(message: &mut Message, view: &View, classes: &Classes, class: usize, data: &[Data]) -> Result<()> {
-    data.iter().zip(&classes.all[class].fields).try_for_each(|(data, field)| send(message, view, classes, field.kind, data))
+fn send_fields(answer: &mut Answer, view: &View, classes: &Classes, class: usize, data: &[Data]) -> Result<()> {
+    data.iter().zip(&classes.all[class].fields).try_for_each(|(data, field)| send(answer, view, classes, field.kind, data))
 }
 
-fn send(message: &mut Message, view: &View, classes: &Classes, kind: Kind, data: &Data) -> Result<()> {
-    let result = match (data, kind) {
+fn send(answer: &mut Answer, view: &View, classes: &Classes, kind: Kind, data: &Data) -> Result<()> {
+    /// A tag and a number
+    const START: usize = 5;
+    match (data, kind) {
         (Data::Value(Value::Link(key)), Kind::Link(class)) => {
             let Some(object) = view.dynamic().get(*key)? else {
                 return Err(Error::new(ErrorKind::NotFound, "A link is to an object that does not exist"));
             };
-            message.value(object.get(&classes.all[class].key()?.name)?)
+            answer.value(object.get(&classes.all[class].key()?.name)?)
         }
-        (Data::Value(value), _) => message.value(*value),
+        (Data::Value(value), _) => answer.value(*value),
         (Data::List(elements), _) => {
-            message.u8(tag::LIST);
-            message.len(elements.len())?;
-            elements.iter().try_for_each(|element| send(message, view, classes, kind, element))
+            answer.room(START)?;
+            answer.message.u8(tag::LIST);
+            answer.message.len(elements.len())?;
+            elements.iter().try_for_each(|element| send(answer, view, classes, kind, element))
         }
         (Data::Map(elements), _) => {
-            message.u8(tag::MAP);
-            message.len(elements.len())?;
+            answer.room(START)?;
+            answer.message.u8(tag::MAP);
+            answer.message.len(elements.len())?;
             elements.iter().try_for_each(|(key, element)| {
-                message.bytes(key.as_bytes())?;
-                send(message, view, classes, kind, element)
+                answer.room(START + key.len())?;
+                answer.message.bytes(key.as_bytes())?;
+                send(answer, view, classes, kind, element)
             })
         }
         (Data::Part(fields), Kind::Part(class)) => {
-            message.u8(tag::PART);
-            send_fields(message, view, classes, class, fields)
+            answer.add(&[tag::PART])?;
+            send_fields(answer, view, classes, class, fields)
         }
         (Data::Part(_), _) => unreachable!("only a property for parts was read as one"),
-    };
-    if message.0.len() > classes.max_answer {
-        return Err(too_large());
     }
-    result
 }
 
 /// Reads an object from a message. The links are to objects of `view`.
@@ -173,7 +194,8 @@ fn receive<'a>(reader: &mut Reader<'a>, view: &View, classes: &Classes, kind: Ki
 /// Changes the properties that are not as in `data`. The primary key must be the same.
 pub(crate) fn write_object(object: &mut ObjectMut, classes: &Classes, class: usize, data: &[Data]) -> Result<()> {
     for (field, new) in classes.all[class].fields.iter().zip(data) {
-        let old = read_field(object.view(), classes, field)?;
+        let mut used = Reserved::new(&classes.limits.memory);
+        let old = read_field(object.view(), classes, field, &mut used)?;
         if old == *new {
             continue;
         }

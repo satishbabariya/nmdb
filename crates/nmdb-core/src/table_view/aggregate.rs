@@ -9,6 +9,7 @@ use crate::table::aggregates::{is_scalar, mixed_decimal, mixed_double, Extreme};
 use crate::table::{
     col_type, COL_TYPE_DECIMAL, COL_TYPE_DOUBLE, COL_TYPE_FLOAT, COL_TYPE_INT, COL_TYPE_MIXED, COL_TYPE_TIMESTAMP,
 };
+use crate::time_limit::step;
 use crate::types::Mixed;
 
 /// `valid_for_agg(value)`, for a value that is not null. Only a column of floating point numbers has NaNs that
@@ -25,6 +26,7 @@ impl TableView {
     /// Runs `f` with each object of the view that still exists.
     fn for_each_object(&self, mut f: impl FnMut(&Obj)) {
         for key in self.keys.iter().filter(|key| *key != NULL_KEY) {
+            step(1); // Throws
             // Throws
             if let Some(object) = self.find(key).filter(Obj::is_valid) {
                 f(&object);

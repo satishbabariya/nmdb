@@ -14,6 +14,7 @@ use crate::object_store::change_info::TransactionChangeInfo;
 use crate::object_store::collection_notifier::{lock, Notifier};
 use crate::object_store::shared_database::Database;
 use crate::object_store::transact_log_handler::{self as transact_log, NotifierPackage};
+use crate::time_limit::without_time_limit;
 use crate::transaction::commit_and_continue_as_read;
 
 type NotifierVec = Vec<Arc<Notifier>>;
@@ -126,7 +127,8 @@ impl Shared {
         state.notifiers.extend_from_slice(&new_notifiers);
         drop(state);
 
-        let result = self.advance_notifiers(&transaction, &newest, &notifiers, &new_notifiers, skip_version);
+        // They can be for other databases too, and the changes would be lost after an error.
+        let result = without_time_limit(|| self.advance_notifiers(&transaction, &newest, &notifiers, &new_notifiers, skip_version));
         if result.is_err() {
             // The new notifiers have to run for the first time still.
             let mut state = lock(&self.notifiers.state);

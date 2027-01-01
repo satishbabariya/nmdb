@@ -24,6 +24,7 @@ use crate::group::Group;
 use crate::obj::Obj;
 use crate::table::{Table, TableVersions};
 use crate::throw::{throw, Class};
+use crate::time_limit::{step, step_values};
 use crate::types::{Mixed, TableRef};
 use crate::vec_cell::VecCell;
 
@@ -350,6 +351,7 @@ impl<'a> Sorter<'a> {
             }
             let mut translated_keys = vec![NULL_KEY; translated_size];
             for pair in pairs {
+                step(path.len()); // Throws
                 let mut key = pair.key;
                 for (column, table) in path[..path.len() - 1].iter().zip(&tables) {
                     if column.is_collection() {
@@ -416,10 +418,12 @@ impl<'a> Sorter<'a> {
                 }
             }
             let c = if t == 0 {
+                step_values(&i.cached_value, &j.cached_value); // Throws
                 crate::mixed::compare(&i.cached_value, &j.cached_value)
             } else {
                 let value_i = self.cached_value(t, key_i); // Throws
                 let value_j = self.cached_value(t, key_j); // Throws
+                step_values(&value_i, &value_j); // Throws
                 crate::mixed::compare(&value_i, &value_j)
             };
             if c != 0 {
@@ -433,6 +437,7 @@ impl<'a> Sorter<'a> {
     fn cache_first_column(&self, pairs: &mut [IndexPair]) {
         let Some(column) = self.columns.first() else { return };
         for pair in pairs {
+            step(1); // Throws
             let mut key = pair.key;
             if !column.translated_keys.is_empty() {
                 key = column.translated_keys[pair.index_in_view];
