@@ -4,7 +4,7 @@ Before 1.0, a version such as 0.2.0 can change the API, and one such as 0.1.1 do
 
 ## 0.1.0
 
-The first version, for Rust (crates.io) and for web browsers (npm).
+The first version, for Rust (crates.io) and for web browsers (a package in the release on GitHub).
 
 - Structs as classes, closures as conditions, links, lists, sets, dictionaries and parts of objects
 - Queries that follow links, search in texts, sort and count, and results that say what changed

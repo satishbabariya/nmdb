@@ -1,6 +1,7 @@
 {
   "name": "nmdb",
   "version": "0.1.0",
+  "private": true,
   "description": "A database for web browsers, which keeps objects, links and live queries in one file",
   "license": "Apache-2.0",
   "repository": {

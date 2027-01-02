@@ -12,7 +12,7 @@ in web browsers. The tests run on all of them, but with an emulator and a simula
 | For | How to get it |
 |---|---|
 | Rust | `cargo add nmdb` |
-| Web browsers | `npm install nmdb` |
+| Web browsers | `npm install https://github.com/satishbabariya/nmdb/releases/download/v0.1.0/nmdb-0.1.0.tgz` |
 | Swift, Kotlin | from this repository: the guides show how to build it. Packages come later |
 | A server | from this repository. It is a prototype |
 
