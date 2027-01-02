@@ -6,8 +6,11 @@ browser: there is no server, and no connection is needed.
 **This is a first version.** The API will change between 0.1 and 1.0, but files stay readable.
 
 ```
-npm install nmdb
+npm install https://github.com/satishbabariya/nmdb/releases/download/v0.1.0/nmdb-0.1.0.tgz
 ```
+
+The package is in the [releases](https://github.com/satishbabariya/nmdb/releases) on GitHub, and not in the registry of npm: a package with the name `nmdb` there is
+not this one. `package.json` then has the address, so a newer version needs the same command with its address.
 
 ```js
 import { openDatabase } from "nmdb";
