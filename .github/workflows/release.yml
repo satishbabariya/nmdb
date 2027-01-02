@@ -12,6 +12,10 @@ on:
       version:
         description: The version to publish, such as 0.1.0
         required: true
+      crates:
+        description: Publish the crates too. Without it, this only adds what the release on GitHub does not have yet
+        type: boolean
+        default: true
 
 concurrency: release
 
@@ -53,6 +57,7 @@ jobs:
   # The job before has compiled the same code, so nothing but cargo itself runs next to the token.
   crates:
     needs: build
+    if: inputs.crates
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release
@@ -63,7 +68,8 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   tag:
-    needs: crates
+    needs: [build, crates]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.crates.result == 'success' || !inputs.crates) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -79,5 +85,10 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           awk -v title="## $VERSION" '$0 == title { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "nmdb $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
-            "package/nmdb-$VERSION.tgz"
+          if gh release view "v$VERSION" > /dev/null; then
+            gh release edit "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "v$VERSION" --target "$GITHUB_SHA" --title "nmdb $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          # This fails if the file is there: what people have installed must not change.
+          gh release upload "v$VERSION" "package/nmdb-$VERSION.tgz"
