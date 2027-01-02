@@ -85,7 +85,9 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           awk -v title="## $VERSION" '$0 == title { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
-          if ! gh release view "v$VERSION" > /dev/null; then
+          if gh release view "v$VERSION" > /dev/null; then
+            gh release edit "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          else
             gh release create "v$VERSION" --target "$GITHUB_SHA" --title "nmdb $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
           fi
           # This fails if the file is there: what people have installed must not change.
